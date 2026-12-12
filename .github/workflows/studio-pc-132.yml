@@ -1,1 +1,646 @@
+name: Diciembre Studio PRO PC 1.3.2
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-132.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar Studio PC 1.3.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          function Get-StepBody($file,$start,$end) {
+            $lines = Get-Content $file -Encoding UTF8
+
+            $a = 0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $start
+              } | Select-Object -First 1
+
+            $b = 0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $end
+              } | Select-Object -First 1
+
+            if ($null -eq $a -or $null -eq $b) {
+              throw "Paso no encontrado: $start"
+            }
+
+            return (
+              $lines[($a+3)..($b-1)] |
+              ForEach-Object {
+                $_ -replace '^ {10}', ''
+              }
+            ) -join "`n"
+          }
+
+          $file = ".github/workflows/studio-pc-131.yml"
+
+          $base = Get-StepBody $file `
+            "- name: Recuperar Studio PC 1.3" `
+            "- name: Procesador radial y limpieza musical"
+
+          & ([scriptblock]::Create($base))
+
+          $update = Get-StepBody $file `
+            "- name: Procesador radial y limpieza musical" `
+            "- name: Compilar Studio PC 1.3.1"
+
+          & ([scriptblock]::Create($update))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $installer = Get-StepBody $file `
+            "- name: Crear instalador PC 1.3.1" `
+            "- name: Subir instalador"
+
+          $installer = $installer.Replace(
+            "1.3.1","1.3.2"
+          )
+
+          $installer |
+            Set-Content instalador132.ps1 -Encoding UTF8
+
+      - name: Nueva interfaz musical y reloj
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+
+          p=Path("pc/Program.cs")
+          s=p.read_text(encoding="utf-8-sig")
+
+          def patch(old,new):
+              global s
+
+              if old not in s:
+                  raise RuntimeError(
+                      "No encontrado: "+old
+                  )
+
+              s=s.replace(old,new,1)
+
+          def cut(start,end,new):
+              global s
+
+              a=s.index(start)
+              b=s.index(end,a)
+
+              s=s[:a]+new+s[b:]
+
+          # VERSION
+
+          patch(
+              "DICIEMBRE STUDIO PRO PC 1.3.1",
+              "DICIEMBRE STUDIO PRO PC 1.3.2"
+          )
+
+          # CACHE DE DURACIONES
+
+          patch(
+              "bool closing;",
+              """bool closing;
+
+              readonly Dictionary<string,double>
+                  playlistDurations=
+                  new(StringComparer.OrdinalIgnoreCase);
+
+              readonly Queue<string>
+                  durationJobs=new();
+
+              bool durationBusy=false;"""
+          )
+
+          # LISTA MUSICAL PERSONALIZADA
+
+          patch(
+              "musicList = NewList();",
+              """musicList = NewList();
+
+                  musicList.DrawMode=
+                      DrawMode.OwnerDrawFixed;
+
+                  musicList.ItemHeight=
+                      Math.Max(28,Font.Height+12);
+
+                  musicList.HorizontalScrollbar=false;
+
+                  musicList.DrawItem+=DrawPlaylistItem;
+
+                  musicList.Resize+=(_,_)=>{
+                      musicList.Invalidate();
+                  };"""
+          )
+
+          # DURACION REAL DE ARCHIVOS
+
+          patch(
+              "void RefreshLists()",
+              """static double ReadPlaylistDuration(string path)
+              {
+                  if(!File.Exists(path))
+                      return -1;
+
+                  string ext=
+                      Path.GetExtension(path)
+                      .ToLowerInvariant();
+
+                  if(ext!=".ogg"&&ext!=".opus")
+                  {
+                      try
+                      {
+                          using var reader=
+                              new AudioFileReader(path);
+
+                          double value=
+                              reader.TotalTime.TotalSeconds;
+
+                          if(double.IsFinite(value)&&value>0)
+                              return value;
+                      }
+                      catch{}
+                  }
+
+                  try
+                  {
+                      string ffmpeg=AudioFiles.Ffmpeg();
+
+                      string directory=
+                          Path.GetDirectoryName(ffmpeg);
+
+                      string probe="ffprobe.exe";
+
+                      if(!string.IsNullOrEmpty(directory))
+                      {
+                          string candidate=Path.Combine(
+                              directory,"ffprobe.exe");
+
+                          if(File.Exists(candidate))
+                              probe=candidate;
+                      }
+
+                      var info=new ProcessStartInfo
+                      {
+                          FileName=probe,
+                          UseShellExecute=false,
+                          CreateNoWindow=true,
+                          RedirectStandardOutput=true,
+                          RedirectStandardError=true
+                      };
+
+                      string[] args={
+                          "-v","error",
+                          "-show_entries","format=duration",
+                          "-of",
+                          "default=noprint_wrappers=1:nokey=1",
+                          "-i",path
+                      };
+
+                      foreach(string arg in args)
+                          info.ArgumentList.Add(arg);
+
+                      using var proc=Process.Start(info);
+
+                      if(proc==null)return -1;
+
+                      var output=proc.StandardOutput
+                          .ReadToEndAsync();
+
+                      var errors=proc.StandardError
+                          .ReadToEndAsync();
+
+                      if(!proc.WaitForExit(8000))
+                      {
+                          try{proc.Kill(true);}catch{}
+                          return -1;
+                      }
+
+                      if(proc.ExitCode!=0)
+                          return -1;
+
+                      string result=
+                          output.GetAwaiter()
+                          .GetResult().Trim();
+
+                      if(double.TryParse(
+                          result,
+                          System.Globalization
+                              .NumberStyles.Float,
+                          System.Globalization
+                              .CultureInfo.InvariantCulture,
+                          out double seconds)
+                          &&double.IsFinite(seconds)
+                          &&seconds>0)
+                      {
+                          return seconds;
+                      }
+                  }
+                  catch{}
+
+                  return -1;
+              }
+
+              async void QueuePlaylistDurations()
+              {
+                  if(closing||musicList==null)
+                      return;
+
+                  durationJobs.Clear();
+
+                  var known=new HashSet<string>(
+                      StringComparer.OrdinalIgnoreCase);
+
+                  foreach(var song in songs)
+                  {
+                      if(!playlistDurations.ContainsKey(
+                          song.Path)&&known.Add(song.Path))
+                      {
+                          durationJobs.Enqueue(song.Path);
+                      }
+                  }
+
+                  if(durationBusy)return;
+
+                  durationBusy=true;
+
+                  try
+                  {
+                      while(!closing&&durationJobs.Count>0)
+                      {
+                          string path=durationJobs.Dequeue();
+
+                          if(playlistDurations.ContainsKey(path))
+                              continue;
+
+                          double duration=await Task.Run(
+                              ()=>ReadPlaylistDuration(path));
+
+                          if(closing)return;
+
+                          playlistDurations[path]=duration;
+
+                          musicList.Invalidate();
+                      }
+                  }
+                  catch{}
+                  finally
+                  {
+                      durationBusy=false;
+                  }
+              }
+
+              string PlaylistTime(string path)
+              {
+                  if(!playlistDurations.TryGetValue(
+                      path,out double duration))
+                      return "--:--";
+
+                  if(duration<=0)
+                      return "--:--";
+
+                  long seconds=(long)Math.Round(duration);
+
+                  return (seconds/60).ToString("00")+
+                      ":"+(seconds%60).ToString("00");
+              }
+
+              void DrawPlaylistItem(
+                  object sender,DrawItemEventArgs e)
+              {
+                  if(e.Index<0||
+                      e.Index>=songs.Count)
+                  {
+                      e.DrawBackground();
+                      return;
+                  }
+
+                  var song=songs[e.Index];
+
+                  bool onAir=
+                      !adRunning&&current!=null&&
+                      song==currentSong;
+
+                  bool upcoming=
+                      !onAir&&
+                      song==(nextSong??Successor());
+
+                  bool selected=
+                      (e.State&DrawItemState.Selected)!=0;
+
+                  Color background=
+                      e.Index%2==0
+                      ?Color.FromArgb(29,40,52)
+                      :Color.FromArgb(23,32,43);
+
+                  Color foreground=Color.White;
+
+                  Color iconColor=Color.LightSkyBlue;
+
+                  if(onAir)
+                  {
+                      background=Color.FromArgb(21,83,59);
+                      foreground=Color.FromArgb(125,255,184);
+                      iconColor=foreground;
+                  }
+                  else if(upcoming)
+                  {
+                      background=Color.FromArgb(34,64,94);
+                      foreground=Color.LightSkyBlue;
+                  }
+                  else if(selected)
+                  {
+                      background=Color.FromArgb(39,78,117);
+                  }
+
+                  using(var brush=new SolidBrush(background))
+                  {
+                      e.Graphics.FillRectangle(
+                          brush,e.Bounds);
+                  }
+
+                  int x=e.Bounds.Left+9;
+
+                  int y=e.Bounds.Top+
+                      (e.Bounds.Height-18)/2;
+
+                  using(var pen=new Pen(iconColor,2))
+                  using(var brush=new SolidBrush(iconColor))
+                  {
+                      e.Graphics.DrawLine(
+                          pen,x+11,y+1,x+11,y+14);
+
+                      e.Graphics.DrawLine(
+                          pen,x+11,y+1,x+18,y+5);
+
+                      e.Graphics.FillEllipse(
+                          brush,x+3,y+11,9,6);
+                  }
+
+                  string mark=onAir?"[A] ":
+                      upcoming?"[B] ":"";
+
+                  int durationWidth=64;
+
+                  int titleLeft=e.Bounds.Left+34;
+
+                  var titleBounds=new Rectangle(
+                      titleLeft,
+                      e.Bounds.Top,
+                      Math.Max(
+                          1,e.Bounds.Width-
+                          34-durationWidth-10),
+                      e.Bounds.Height);
+
+                  var durationBounds=new Rectangle(
+                      e.Bounds.Right-durationWidth-5,
+                      e.Bounds.Top,
+                      durationWidth,
+                      e.Bounds.Height);
+
+                  var flags=
+                      TextFormatFlags.VerticalCenter|
+                      TextFormatFlags.SingleLine|
+                      TextFormatFlags.NoPrefix;
+
+                  TextRenderer.DrawText(
+                      e.Graphics,
+                      mark+song.ToString(),
+                      e.Font??Font,
+                      titleBounds,
+                      foreground,
+                      flags|
+                      TextFormatFlags.EndEllipsis);
+
+                  TextRenderer.DrawText(
+                      e.Graphics,
+                      PlaylistTime(song.Path),
+                      e.Font??Font,
+                      durationBounds,
+                      foreground,
+                      flags|
+                      TextFormatFlags.Right);
+
+                  if(onAir||upcoming)
+                  {
+                      using var marker=new SolidBrush(
+                          onAir?Color.MediumSpringGreen:
+                          Color.DeepSkyBlue);
+
+                      e.Graphics.FillRectangle(
+                          marker,
+                          e.Bounds.Left,
+                          e.Bounds.Top,
+                          4,e.Bounds.Height);
+                  }
+
+                  if(selected)
+                  {
+                      using var border=new Pen(
+                          Color.FromArgb(130,190,245));
+
+                      var rect=e.Bounds;
+
+                      rect.Width=Math.Max(1,rect.Width-1);
+                      rect.Height=Math.Max(1,rect.Height-1);
+
+                      e.Graphics.DrawRectangle(
+                          border,rect);
+                  }
+
+                  e.DrawFocusRectangle();
+              }
+
+              void RefreshLists()"""
+          )
+
+          patch(
+              "adList.SelectedIndex=adSelected;",
+              """adList.SelectedIndex=adSelected;
+
+                  QueuePlaylistDurations();
+
+                  musicList.Invalidate();"""
+          )
+
+          # RELOJ DIGITAL JUNTO AL DECK B
+
+          patch(
+              "deckPanelB.Controls.Add(deckB,0,0);",
+              """var deckBHeader=new TableLayoutPanel
+                  {
+                      Dock=DockStyle.Fill,
+                      ColumnCount=2,
+                      RowCount=1,
+                      Margin=new Padding(0),
+                      Padding=new Padding(0)
+                  };
+
+                  deckBHeader.ColumnStyles.Add(
+                      new ColumnStyle(SizeType.Percent,100));
+
+                  deckBHeader.ColumnStyles.Add(
+                      new ColumnStyle(SizeType.Absolute,145));
+
+                  deckBHeader.RowStyles.Add(
+                      new RowStyle(SizeType.Percent,100));
+
+                  var clockPanel=new TableLayoutPanel
+                  {
+                      Dock=DockStyle.Fill,
+                      ColumnCount=1,
+                      RowCount=2,
+                      BackColor=Color.FromArgb(8,15,23),
+                      Margin=new Padding(2)
+                  };
+
+                  clockPanel.RowStyles.Add(
+                      new RowStyle(SizeType.Percent,100));
+
+                  clockPanel.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,19));
+
+                  clockLabel=new Label
+                  {
+                      Text=DateTime.Now.ToString("HH:mm:ss"),
+                      Dock=DockStyle.Fill,
+                      AutoSize=false,
+
+                      ForeColor=gold,
+
+                      Font=new Font(
+                          "Consolas",19,FontStyle.Bold),
+
+                      TextAlign=
+                          ContentAlignment.MiddleCenter,
+
+                      Margin=new Padding(0)
+                  };
+
+                  var clockCaption=new Label
+                  {
+                      Text="HORA LOCAL",
+                      Dock=DockStyle.Fill,
+
+                      ForeColor=Color.LightGray,
+
+                      Font=new Font("Segoe UI",8),
+
+                      TextAlign=
+                          ContentAlignment.MiddleCenter,
+
+                      Margin=new Padding(0)
+                  };
+
+                  clockPanel.Controls.Add(
+                      clockLabel,0,0);
+
+                  clockPanel.Controls.Add(
+                      clockCaption,0,1);
+
+                  deckBHeader.Controls.Add(
+                      deckB,0,0);
+
+                  deckBHeader.Controls.Add(
+                      clockPanel,1,0);
+
+                  deckPanelB.Controls.Add(
+                      deckBHeader,0,0);"""
+          )
+
+          # QUITAR RELOJ ANTIGUO DEL PIE
+
+          a=s.index("var footer=new TableLayoutPanel")
+
+          end="root.Controls.Add(footer,0,3);"
+
+          b=s.index(end,a)+len(end)
+
+          s=s[:a]+"""adStatus.AutoSize=false;
+
+                  adStatus.AutoEllipsis=true;
+
+                  adStatus.Dock=DockStyle.Fill;
+
+                  root.Controls.Add(adStatus,0,3);
+          """+s[b:]
+
+          # ACTUALIZAR VERSION DEL PROYECTO
+
+          p.write_text(s,encoding="utf-8")
+
+          p=Path("pc/DiciembreStudio.csproj")
+
+          s=p.read_text(encoding="utf-8-sig")
+
+          s=s.replace(
+              "<Version>1.3.1</Version>",
+              "<Version>1.3.2</Version>"
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          print("Studio PC 1.3.2 preparado")
+          '@ | Set-Content patch_pc132.py -Encoding UTF8
+
+          python patch_pc132.py
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Compilar Studio PC 1.3.2
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o "$PWD/publish"
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Crear instalador PC 1.3.2
+        shell: pwsh
+        run: |
+          & ./instalador132.ps1
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.3.2
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.3.2
+          path: publish/
+          if-no-files-found: error
 

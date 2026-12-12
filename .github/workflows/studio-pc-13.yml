@@ -1,4 +1,4 @@
-name: Diciembre Studio PRO PC 1.3
+name: Diciembre Studio PRO PC 1.3 Corregida
 
 on:
   workflow_dispatch:
@@ -22,13 +22,26 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Recuperar Studio PC 1.2.2
+      - name: Recuperar Studio PC 1.3 original
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          function Invoke-Part($file,$start,$end) {
-            $lines = Get-Content $file -Encoding UTF8
+          git show "9c1f712:.github/workflows/studio-pc-13.yml" |
+            Set-Content original-pc13.yml -Encoding UTF8
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "No se pudo recuperar Studio PC 1.3"
+          }
+
+      - name: Preparar y corregir Studio PC 1.3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          function Get-Body($start,$end) {
+            $lines = Get-Content `
+              original-pc13.yml -Encoding UTF8
 
             $a = 0..($lines.Length-1) |
               Where-Object {
@@ -44,1171 +57,88 @@ jobs:
               throw "Paso no encontrado: $start"
             }
 
-            $script = (
+            return (
               $lines[($a+3)..($b-1)] |
               ForEach-Object {
                 $_ -replace '^ {10}', ''
               }
             ) -join "`n"
-
-            & ([scriptblock]::Create($script))
-
-            if ($LASTEXITCODE -ne 0) {
-              exit $LASTEXITCODE
-            }
           }
 
-          $file = ".github/workflows/studio-pc-122.yml"
+          $base = Get-Body `
+            "- name: Recuperar Studio PC 1.2.2" `
+            "- name: Preparar Studio PC 1.3"
 
-          Invoke-Part $file `
-            "- name: Recuperar Studio PC 1.2.1" `
-            "- name: Corregir control de volumen"
+          & ([scriptblock]::Create($base))
 
-          Invoke-Part $file `
-            "- name: Corregir control de volumen" `
-            "- name: Compilar Studio PC 1.2.2"
+          $script = Get-Body `
+            "- name: Preparar Studio PC 1.3" `
+            "- name: Compilar Studio PC 1.3"
 
-      - name: Preparar Studio PC 1.3
-        shell: pwsh
-        run: |
-          @'
-          from pathlib import Path
-          import re
-
-          p=Path("pc/Program.cs")
-          s=p.read_text(encoding="utf-8-sig")
+          $fix = @'
+          original_patch=patch
 
           def patch(old,new):
               global s
 
-              if old not in s:
-                  raise RuntimeError("No encontrado: "+old)
+              if old.startswith("retryCount=0;") and "radio.Stop();" in old:
 
-              s=s.replace(old,new,1)
+                  start=s.index("void DisconnectRadio()")
+                  end=s.index("void StartRadio()",start)
 
-          def cut(start,end,new):
-              global s
+                  section=s[start:end]
 
-              a=s.index(start)
-              b=s.index(end,a)
+                  pattern=r'retryCount\s*=\s*0\s*;\s*radio\.Stop\(\)\s*;'
 
-              s=s[:a]+new+s[b:]
+                  matches=list(re.finditer(pattern,section))
 
-          def rx(pattern,new):
-              global s
+                  if len(matches)!=1:
+                      raise RuntimeError(
+                          "No se encontro desconexion unica"
+                      )
 
-              s,n=re.subn(pattern,lambda m:new,s,count=1)
+                  match=matches[0]
 
-              if n!=1:
-                  raise RuntimeError("Patron no encontrado: "+pattern)
+                  section=(
+                      section[:match.start()]+
+                      new+
+                      section[match.end():]
+                  )
 
-          # VERSION
+                  s=s[:start]+section+s[end:]
 
-          patch(
-              "DICIEMBRE STUDIO PRO PC 1.2.2",
-              "DICIEMBRE STUDIO PRO PC 1.3"
+                  print("Desconexion del servidor corregida")
+                  return
+
+              original_patch(old,new)
+
+          '@
+
+          if (!$script.Contains("# VERSION")) {
+            throw "No se encontro punto de reparacion"
+          }
+
+          $script = $script.Replace(
+            "# VERSION",
+            $fix + "`n# VERSION"
           )
 
-          # CONFIGURACION NUEVA
-
-          patch(
-              "public int Gain {get;set;} = 85;",
-              """public int WaAbsolute {get;set;} = 16;
-              public int WaZoom {get;set;} = 80;
-              public string SourceKey {get;set;} = "default";
-              public int Gain {get;set;} = 85;"""
-          )
-
-          patch(
-              "bool closing;",
-              """bool closing;
-
-              SplitContainer studioSplit;
-
-              int oldSplitDistance=-1;
-
-              readonly Stack<string> folderHistory=new();
-
-              bool searchView=false;
-
-              ComboBox sourceCombo;
-
-              ProgressBar inputMeter;
-
-              Button probeButton;
-
-              bool probeOn=false;
-
-              MMDevice probeDevice,streamDevice;
-
-              WasapiCapture probeCapture;
-
-              volatile float probePeak;
-
-              long probeAt;"""
-          )
-
-          # VOLUMEN ABSOLUTO E INDEPENDIENTE
-
-          s=s.replace(
-              "config.DuckPercent",
-              "config.WaAbsolute"
-          )
-
-          cut(
-              "float MusicGain()",
-              "bool WhatsAppAudio()",
-              """float MusicGain()
-              {
-                  float normal=gain.Value/100f;
-
-                  bool automaticDuck=
-                      config.AutoDuck&&
-                      WhatsAppAudio()&&
-                      !waManualOverride;
-
-                  if(duck||automaticDuck)
-                      return Math.Min(
-                          normal,
-                          config.WaAbsolute/100f);
-
-                  return normal;
-              }
-
-              """
-          )
-
-          patch(
-              "Value=Math.Clamp(config.WaAbsolute,5,60)",
-              "Value=Math.Clamp(config.WaAbsolute,0,60)"
-          )
-
-          rx(
-              r'Minimum\s*=\s*5,\s*Maximum\s*=\s*60,',
-              "Minimum=0, Maximum=60,"
-          )
-
-          patch(
-              'LabelFor("Fondo %")',
-              'LabelFor("WA Fondo %")'
-          )
-
-          # WHATSAPP AMPLIABLE
-
-          patch(
-              "root.Controls.Add(split,0,2);",
-              """studioSplit=split;
-                  root.Controls.Add(split,0,2);"""
-          )
-
-          patch(
-              "async void AddWeb(",
-              """void ToggleWhatsAppSize()
-              {
-                  if(studioSplit==null)return;
-
-                  int width=studioSplit.ClientSize.Width;
-
-                  int minimum=studioSplit.Panel1MinSize;
-
-                  int maximum=width-
-                      studioSplit.Panel2MinSize-
-                      studioSplit.SplitterWidth;
-
-                  if(maximum<=minimum)return;
-
-                  if(oldSplitDistance<0)
-                  {
-                      oldSplitDistance=
-                          studioSplit.SplitterDistance;
-
-                      studioSplit.SplitterDistance=
-                          Math.Clamp(
-                              (int)(width*0.30),
-                              minimum,maximum);
-                  }
-                  else
-                  {
-                      studioSplit.SplitterDistance=
-                          Math.Clamp(
-                              oldSplitDistance,
-                              minimum,maximum);
-
-                      oldSplitDistance=-1;
-                  }
-              }
-
-              void ZoomWhatsApp(WebView2 browser,int change)
-              {
-                  config.WaZoom=change==0?80:
-                      Math.Clamp(
-                          config.WaZoom+change,50,150);
-
-                  if(browser.CoreWebView2!=null)
-                      browser.ZoomFactor=
-                          config.WaZoom/100.0;
-
-                  Save();
-              }
-
-              async void AddWeb("""
-          )
-
-          patch(
-              "var autoVoice=new CheckBox",
-              """Btn(bar,"AMPLIAR / VOLVER",
-                      ToggleWhatsAppSize,green,145);
-
-                  Btn(bar,"ZOOM -",()=>
-                      ZoomWhatsApp(browser,-10),blue,75);
-
-                  Btn(bar,"ZOOM +",()=>
-                      ZoomWhatsApp(browser,10),blue,75);
-
-                  Btn(bar,"80%",()=>
-                      ZoomWhatsApp(browser,0),blue,55);
-
-                  var autoVoice=new CheckBox"""
-          )
-
-          patch(
-              'Text="Bajar musica automaticamente"',
-              'Text="WA automatico"'
-          )
-
-          patch(
-              "Width=235",
-              "Width=145"
-          )
-
-          rx(
-              r'page\.Controls\.Add\(browser\);\s*'
-              r'page\.Controls\.Add\(bar\);\s*'
-              r'bar\.BringToFront\(\);',
-              """var webLayout=new TableLayoutPanel
-                  {
-                      Dock=DockStyle.Fill,
-                      ColumnCount=1,
-                      RowCount=2,
-                      Margin=new Padding(0),
-                      Padding=new Padding(0)
-                  };
-
-                  webLayout.RowStyles.Add(
-                      new RowStyle(SizeType.Absolute,112));
-
-                  webLayout.RowStyles.Add(
-                      new RowStyle(SizeType.Percent,100));
-
-                  bar.Dock=DockStyle.Fill;
-                  bar.AutoScroll=true;
-                  bar.WrapContents=true;
-
-                  webLayout.Controls.Add(bar,0,0);
-                  webLayout.Controls.Add(browser,0,1);
-
-                  page.Controls.Add(webLayout);"""
-          )
-
-          patch(
-              "await browser.EnsureCoreWebView2Async(environment);",
-              """await browser.EnsureCoreWebView2Async(environment);
-
-                      browser.ZoomFactor=
-                          Math.Clamp(config.WaZoom,50,150)/100.0;"""
-          )
-
-          # EXPLORADOR CON ICONOS
-
-          patch(
-              'return (IsFolder?"[CARPETA]  ":"")+',
-              'return '
-          )
-
-          patch(
-              "void BuildFolders(TabPage page)",
-              """void DrawFolderItem(
-                  object sender,DrawItemEventArgs e)
-              {
-                  if(e.Index<0||
-                      e.Index>=folderList.Items.Count)
-                      return;
-
-                  e.DrawBackground();
-
-                  var item=
-                      folderList.Items[e.Index] as FolderItem;
-
-                  if(item==null)return;
-
-                  int x=e.Bounds.Left+5;
-                  int y=e.Bounds.Top+4;
-
-                  if(item.IsFolder)
-                  {
-                      using var back=new SolidBrush(
-                          Color.FromArgb(207,153,55));
-
-                      using var front=new SolidBrush(
-                          Color.FromArgb(255,204,102));
-
-                      e.Graphics.FillRectangle(
-                          back,x,y,9,6);
-
-                      e.Graphics.FillRectangle(
-                          back,x,y+4,20,13);
-
-                      e.Graphics.FillRectangle(
-                          front,x+1,y+7,19,11);
-                  }
-                  else
-                  {
-                      using var pen=new Pen(
-                          Color.LightSkyBlue,2);
-
-                      using var brush=new SolidBrush(
-                          Color.LightSkyBlue);
-
-                      e.Graphics.DrawLine(
-                          pen,x+12,y+1,x+12,y+14);
-
-                      e.Graphics.DrawLine(
-                          pen,x+12,y+1,x+19,y+5);
-
-                      e.Graphics.FillEllipse(
-                          brush,x+4,y+11,9,6);
-                  }
-
-                  var bounds=new Rectangle(
-                      x+28,e.Bounds.Top,
-                      Math.Max(1,e.Bounds.Width-34),
-                      e.Bounds.Height);
-
-                  TextRenderer.DrawText(
-                      e.Graphics,item.ToString(),
-                      e.Font??Font,bounds,e.ForeColor,
-                      TextFormatFlags.VerticalCenter|
-                      TextFormatFlags.SingleLine|
-                      TextFormatFlags.EndEllipsis);
-
-                  e.DrawFocusRectangle();
-              }
-
-              void BuildFolders(TabPage page)"""
-          )
-
-          patch(
-              "folderList=NewList();",
-              """folderList=NewList();
-
-                  folderList.DrawMode=DrawMode.OwnerDrawFixed;
-                  folderList.ItemHeight=25;
-
-                  folderList.DrawItem+=DrawFolderItem;"""
-          )
-
-          patch(
-              'Btn(top,"CARPETA RAIZ",',
-              """Btn(top,"ATRAS",FolderBack,blue,70);
-
-                  Btn(top,"IR A RAIZ",GoRoot,green,100);
-
-                  Btn(top,"CARPETA RAIZ","""
-          )
-
-          patch(
-              "ChooseFolderRoot,green,135",
-              "ChooseFolderRoot,green,125"
-          )
-
-          patch(
-              "FolderUp,blue,135",
-              "FolderUp,blue,115"
-          )
-
-          patch(
-              "},blue,110);",
-              "},blue,90);"
-          )
-
-          rx(
-              r'layout\.RowStyles\.Add\(\s*'
-              r'new RowStyle\(SizeType\.Absolute,110\)\);',
-              """layout.RowStyles.Add(
-                      new RowStyle(SizeType.Absolute,145));"""
-          )
-
-          # RAIZ FIJA E HISTORIAL DE CARPETAS
-
-          rx(
-              r'folderRoot=dialog\.SelectedPath;\s*'
-              r'LoadFolder\(folderRoot\);\s*Save\(\);',
-              """LoadFolderCore(dialog.SelectedPath);
-
-                  if(!string.Equals(
-                      folderPath,dialog.SelectedPath,
-                      StringComparison.OrdinalIgnoreCase))
-                      return;
-
-                  folderRoot=folderPath;
-                  folderHistory.Clear();
-
-                  Save();"""
-          )
-
-          patch(
-              "void LoadFolder(string path)",
-              """void LoadFolder(string path)
-              {
-                  string previous=folderPath;
-
-                  LoadFolderCore(path);
-
-                  if(!string.IsNullOrEmpty(previous)&&
-                      !string.Equals(
-                          previous,folderPath,
-                          StringComparison.OrdinalIgnoreCase))
-                      folderHistory.Push(previous);
-              }
-
-              void GoRoot()
-              {
-                  if(Directory.Exists(folderRoot))
-                      LoadFolder(folderRoot);
-                  else
-                      ChooseFolderRoot();
-              }
-
-              void FolderBack()
-              {
-                  if(searchView)
-                  {
-                      LoadFolderCore(folderPath);
-                      return;
-                  }
-
-                  while(folderHistory.Count>0)
-                  {
-                      string path=folderHistory.Pop();
-
-                      if(Directory.Exists(path))
-                      {
-                          LoadFolderCore(path);
-                          return;
-                      }
-                  }
-
-                  FolderUp();
-              }
-
-              void LoadFolderCore(string path)"""
-          )
-
-          patch(
-              "folderPath=path;",
-              """folderPath=path;
-                      searchView=false;"""
-          )
-
-          patch(
-              'folderLabel.Text="Buscando: "+term;',
-              """searchView=true;
-                  folderLabel.Text="Buscando: "+term;"""
-          )
-
-          cut(
-              "void FolderUp()",
-              "void OpenFolderItem()",
-              """void FolderUp()
-              {
-                  if(string.IsNullOrEmpty(folderPath))
-                  {
-                      ChooseFolderRoot();
-                      return;
-                  }
-
-                  if(searchView)
-                  {
-                      LoadFolderCore(folderPath);
-                      return;
-                  }
-
-                  try
-                  {
-                      var parent=
-                          Directory.GetParent(folderPath);
-
-                      if(parent!=null)
-                          LoadFolder(parent.FullName);
-                      else
-                          ChooseFolderRoot();
-                  }
-                  catch(Exception e)
-                  {
-                      notice="Error de carpeta: "+e.Message;
-                  }
-              }
-
-              """
-          )
-
-          # FORMATOS DE WHATSAPP
-
-          patch(
-              'ext==".flac";',
-              'ext==".flac"||ext==".ogg"||ext==".opus";'
-          )
-
-          patch(
-              '*.wma;*.flac|Todos',
-              '*.wma;*.flac;*.ogg;*.opus|Todos'
-          )
-
-          s=s.replace(
-              "new AudioFileReader(path)",
-              "AudioFiles.Open(path)"
-          )
-
-          patch(
-              "sealed class TrimPoints",
-              """static class AudioFiles
-              {
-                  public static string Ffmpeg()
-                  {
-                      string local=Path.Combine(
-                          AppContext.BaseDirectory,
-                          "ffmpeg.exe");
-
-                      if(File.Exists(local))return local;
-
-                      string link=Path.Combine(
-                          Environment.GetFolderPath(
-                              Environment.SpecialFolder
-                                  .LocalApplicationData),
-                          "Microsoft","WinGet","Links",
-                          "ffmpeg.exe");
-
-                      return File.Exists(link)
-                          ?link:"ffmpeg.exe";
-                  }
-
-                  public static AudioFileReader Open(string path)
-                  {
-                      string ext=
-                          Path.GetExtension(path).ToLowerInvariant();
-
-                      if(ext!=".ogg"&&ext!=".opus")
-                          return new AudioFileReader(path);
-
-                      var file=new FileInfo(path);
-
-                      string key=file.FullName+"|"+
-                          file.Length+"|"+
-                          file.LastWriteTimeUtc.Ticks;
-
-                      string hash=Convert.ToHexString(
-                          System.Security.Cryptography.SHA256
-                          .HashData(
-                              System.Text.Encoding.UTF8
-                              .GetBytes(key)));
-
-                      string dir=Path.Combine(
-                          Path.GetTempPath(),
-                          "DiciembreStudioAudio");
-
-                      Directory.CreateDirectory(dir);
-
-                      string target=Path.Combine(dir,hash+".wav");
-
-                      if(!File.Exists(target))
-                      {
-                          string tmp=Path.Combine(
-                              dir,Guid.NewGuid()+".wav");
-
-                          try
-                          {
-                              var info=new ProcessStartInfo
-                              {
-                                  FileName=Ffmpeg(),
-                                  UseShellExecute=false,
-                                  CreateNoWindow=true,
-                                  RedirectStandardError=true
-                              };
-
-                              string[] args={
-                                  "-nostdin","-v","error",
-                                  "-y","-i",path,
-                                  "-vn","-ac","2",
-                                  "-ar","44100",
-                                  "-c:a","pcm_s16le",tmp
-                              };
-
-                              foreach(string arg in args)
-                                  info.ArgumentList.Add(arg);
-
-                              using var proc=Process.Start(info);
-
-                              if(proc==null)
-                                  throw new Exception(
-                                      "No se pudo abrir FFmpeg");
-
-                              var errors=proc.StandardError
-                                  .ReadToEndAsync();
-
-                              if(!proc.WaitForExit(20000))
-                              {
-                                  try{proc.Kill(true);}catch{}
-                                  throw new Exception(
-                                      "Conversion de audio agotada");
-                              }
-
-                              if(proc.ExitCode!=0)
-                                  throw new Exception(
-                                      "No se pudo decodificar audio");
-
-                              try{File.Move(tmp,target);}
-                              catch(IOException)
-                              {
-                                  if(!File.Exists(target))throw;
-                              }
-                          }
-                          finally
-                          {
-                              try{File.Delete(tmp);}catch{}
-                          }
-                      }
-
-                      return new AudioFileReader(target);
-                  }
-              }
-
-              sealed class TrimPoints"""
-          )
-
-          patch(
-              'FileName = File.Exists(local) ? local : "ffmpeg.exe",',
-              'FileName = AudioFiles.Ffmpeg(),'
-          )
-
-          # SALIDA INTERNA OPCIONAL SIN WHATSAPP
-
-          patch(
-              "public float Peak {get;private set;}",
-              """public float Peak {get;private set;}
-
-              public event Action<float[],int,int> MixReady;"""
-          )
-
-          patch(
-              "Peak = peak;",
-              """Peak = peak;
-                      MixReady?.Invoke(buffer,offset,count);"""
-          )
-
-          # CAPTURA DE DISPOSITIVOS WASAPI
-
-          patch(
-              "WasapiLoopbackCapture capture;",
-              """WasapiCapture capture;
-
-              AudioEngine mixEngine;
-
-              Action<float[],int,int> mixHandler;
-
-              volatile float signalPeak;
-
-              long signalAt;
-
-              public float Signal =>
-                  Environment.TickCount64-
-                  Interlocked.Read(ref signalAt)<700
-                  ?signalPeak:0;
-
-              public static float Measure(
-                  byte[] data,int count,WaveFormat format)
-              {
-                  bool floating=
-                      format.Encoding==
-                          WaveFormatEncoding.IeeeFloat;
-
-                  if(format is WaveFormatExtensible ext)
-                      floating=ext.SubFormat==
-                          new Guid(
-                              "00000003-0000-0010-8000-00aa00389b71");
-
-                  int bytes=format.BitsPerSample/8;
-
-                  if(bytes<=0)return 0;
-
-                  float peak=0;
-
-                  for(int i=0;i+bytes<=count;i+=bytes)
-                  {
-                      float sample=0;
-
-                      if(floating&&bytes==4)
-                          sample=BitConverter.ToSingle(data,i);
-
-                      else if(floating&&bytes==8)
-                          sample=(float)BitConverter.ToDouble(data,i);
-
-                      else if(bytes==2)
-                          sample=BitConverter.ToInt16(data,i)/32768f;
-
-                      else if(bytes==3)
-                      {
-                          int n=data[i]|
-                              data[i+1]<<8|
-                              data[i+2]<<16;
-
-                          if((n&0x800000)!=0)
-                              n|=unchecked((int)0xff000000);
-
-                          sample=n/8388608f;
-                      }
-                      else if(bytes==4)
-                          sample=BitConverter.ToInt32(
-                              data,i)/2147483648f;
-
-                      if(float.IsFinite(sample))
-                          peak=Math.Max(peak,Math.Abs(sample));
-                  }
-
-                  return Math.Clamp(peak,0,1);
-              }"""
-          )
-
-          patch(
-              "string mount,string user,string password)",
-              """string mount,string user,string password,
-                  bool loopback=true,AudioEngine internalMix=null)"""
-          )
-
-          rx(
-              r'capture = new WasapiLoopbackCapture\(device\);\s*'
-              r'var format = capture\.WaveFormat;',
-              """if(internalMix==null)
-                      {
-                          capture=loopback
-                              ?new WasapiLoopbackCapture(device)
-                              :new WasapiCapture(device);
-                      }
-
-                      var format=internalMix!=null
-                          ?internalMix.WaveFormat
-                          :capture.WaveFormat;"""
-          )
-
-          rx(
-              r'capture\.DataAvailable \+= \(_,e\) =>\s*'
-              r'buffer\.AddSamples\(e\.Buffer,0,e\.BytesRecorded\);',
-              """if(internalMix!=null)
-                      {
-                          mixEngine=internalMix;
-
-                          byte[] pcm=Array.Empty<byte>();
-
-                          mixHandler=(samples,offset,count)=>{
-                              int length=count*4;
-
-                              if(pcm.Length<length)
-                                  pcm=new byte[length];
-
-                              Buffer.BlockCopy(
-                                  samples,offset*4,pcm,0,length);
-
-                              buffer.AddSamples(pcm,0,length);
-
-                              signalPeak=internalMix.Peak;
-
-                              Interlocked.Exchange(
-                                  ref signalAt,
-                                  Environment.TickCount64);
-                          };
-                      }
-                      else
-                      {
-                          capture.DataAvailable+=(_,e)=>{
-                              buffer.AddSamples(
-                                  e.Buffer,0,e.BytesRecorded);
-
-                              signalPeak=Measure(
-                                  e.Buffer,e.BytesRecorded,format);
-
-                              Interlocked.Exchange(
-                                  ref signalAt,
-                                  Environment.TickCount64);
-                          };
-                      }"""
-          )
-
-          patch(
-              "capture.StartRecording();",
-              """if(mixEngine!=null)
-                          mixEngine.MixReady+=mixHandler;
-                      else
-                          capture.StartRecording();"""
-          )
-
-          patch(
-              "try { cancel?.Cancel(); } catch {}",
-              """try { cancel?.Cancel(); } catch {}
-
-                  if(mixEngine!=null&&mixHandler!=null)
-                      mixEngine.MixReady-=mixHandler;
-
-                  mixEngine=null;
-                  mixHandler=null;
-
-                  signalPeak=0;"""
-          )
-
-          # SELECTOR DE FUENTES REALES
-
-          patch(
-              "void BuildConnection(TabPage page)",
-              """sealed class AudioChoice
-              {
-                  public string Key,Name,Id;
-
-                  public bool Loopback,Internal;
-
-                  public override string ToString()=>Name;
-              }
-
-              void RefreshSources()
-              {
-                  if(radio.Active||reconnectWanted)return;
-
-                  StopProbe();
-
-                  string selected=config.SourceKey;
-
-                  sourceCombo.Items.Clear();
-
-                  sourceCombo.Items.Add(new AudioChoice
-                  {
-                      Key="default",
-                      Name="Audio general de Windows",
-                      Id=audio.Device.ID,
-                      Loopback=true
-                  });
-
-                  sourceCombo.Items.Add(new AudioChoice
-                  {
-                      Key="internal",
-                      Name="Mezcla interna (sin WhatsApp)",
-                      Internal=true
-                  });
-
-                  try
-                  {
-                      using var en=new MMDeviceEnumerator();
-
-                      foreach(var flow in new[]{
-                          DataFlow.Render,DataFlow.Capture})
-                      {
-                          var devices=en.EnumerateAudioEndPoints(
-                              flow,DeviceState.Active);
-
-                          foreach(var dev in devices)
-                          {
-                              using(dev)
-                              {
-                                  bool render=
-                                      flow==DataFlow.Render;
-
-                                  sourceCombo.Items.Add(
-                                      new AudioChoice
-                                      {
-                                          Key=(render?"R:":"C:")+
-                                              dev.ID,
-
-                                          Name=(render?
-                                              "Salida: ":"Entrada: ")+
-                                              dev.FriendlyName,
-
-                                          Id=dev.ID,
-                                          Loopback=render
-                                      });
-                              }
-                          }
-                      }
-                  }
-                  catch(Exception e)
-                  {
-                      notice="Dispositivos: "+e.Message;
-                  }
-
-                  for(int i=0;i<sourceCombo.Items.Count;i++)
-                  {
-                      if(((AudioChoice)sourceCombo.Items[i])
-                          .Key==selected)
-                      {
-                          sourceCombo.SelectedIndex=i;
-                          return;
-                      }
-                  }
-
-                  sourceCombo.SelectedIndex=-1;
-
-                  notice="Selecciona una fuente de audio";
-              }
-
-              void StopProbe()
-              {
-                  probeOn=false;
-
-                  if(probeCapture!=null)
-                  {
-                      try{probeCapture.Dispose();}catch{}
-                      probeCapture=null;
-                  }
-
-                  probeDevice?.Dispose();
-                  probeDevice=null;
-
-                  probePeak=0;
-
-                  if(probeButton!=null)
-                      probeButton.Text="PROBAR SENAL";
-              }
-
-              void ToggleProbe()
-              {
-                  if(probeOn)
-                  {
-                      StopProbe();
-                      return;
-                  }
-
-                  if(radio.Active||reconnectWanted)
-                      return;
-
-                  if(sourceCombo.SelectedItem
-                      is not AudioChoice choice)
-                  {
-                      notice="Selecciona una fuente";
-                      return;
-                  }
-
-                  try
-                  {
-                      if(!choice.Internal)
-                      {
-                          using var en=
-                              new MMDeviceEnumerator();
-
-                          probeDevice=
-                              en.GetDevice(choice.Id);
-
-                          probeCapture=choice.Loopback
-                              ?new WasapiLoopbackCapture(
-                                  probeDevice)
-                              :new WasapiCapture(probeDevice);
-
-                          var format=probeCapture.WaveFormat;
-
-                          probeCapture.DataAvailable+=(_,e)=>{
-                              probePeak=RadioStream.Measure(
-                                  e.Buffer,e.BytesRecorded,format);
-
-                              Interlocked.Exchange(
-                                  ref probeAt,
-                                  Environment.TickCount64);
-                          };
-
-                          probeCapture.StartRecording();
-                      }
-
-                      probeOn=true;
-
-                      probeButton.Text="TERMINAR PRUEBA";
-
-                      notice="Prueba local: no estas transmitiendo";
-                  }
-                  catch(Exception e)
-                  {
-                      StopProbe();
-                      notice="Entrada: "+e.Message;
-                  }
-              }
-
-              void UpdateSourceMeter()
-              {
-                  if(inputMeter==null)return;
-
-                  float peak=0;
-
-                  if(radio.Active)
-                      peak=radio.Signal;
-
-                  else if(probeOn)
-                  {
-                      if(sourceCombo.SelectedItem
-                          is AudioChoice c&&c.Internal)
-                          peak=audio.Peak;
-
-                      else if(Environment.TickCount64-
-                          Interlocked.Read(ref probeAt)<700)
-                          peak=probePeak;
-                  }
-
-                  inputMeter.Value=Math.Clamp(
-                      (int)(peak*100),0,100);
-
-                  sourceCombo.Enabled=
-                      !radio.Active&&!reconnectWanted;
-
-                  probeButton.Enabled=
-                      !radio.Active&&!reconnectWanted;
-              }
-
-              void BuildConnection(TabPage page)"""
-          )
-
-          patch(
-              'host = Field(p,"Servidor / IP",config.Host);',
-              """p.Controls.Add(LabelFor("FUENTE DE TRANSMISION"));
-
-                  sourceCombo=new ComboBox
-                  {
-                      Width=360,
-                      DropDownStyle=ComboBoxStyle.DropDownList
-                  };
-
-                  p.Controls.Add(sourceCombo);
-
-                  inputMeter=new ProgressBar
-                  {
-                      Width=360,
-                      Height=22,
-                      Maximum=100
-                  };
-
-                  p.Controls.Add(inputMeter);
-
-                  probeButton=Btn(
-                      p,"PROBAR SENAL",ToggleProbe,green,180);
-
-                  Btn(p,"ACTUALIZAR DISPOSITIVOS",
-                      RefreshSources,blue,230);
-
-                  RefreshSources();
-
-                  sourceCombo.SelectedIndexChanged+=(_,_)=>{
-                      StopProbe();
-
-                      if(sourceCombo.SelectedItem
-                          is AudioChoice selected)
-                          config.SourceKey=selected.Key;
-                  };
-
-                  host = Field(p,"Servidor / IP",config.Host);"""
-          )
-
-          patch(
-              '"Captura el audio general de Windows"',
-              '"Audio general incluye WhatsApp y sonidos del sistema"'
-          )
-
-          cut(
-              "void StartRadio()",
-              "void Connect()",
-              """void StartRadio()
-              {
-                  StopProbe();
-
-                  radio.Stop();
-
-                  streamDevice?.Dispose();
-                  streamDevice=null;
-
-                  if(sourceCombo.SelectedItem
-                      is not AudioChoice selected)
-                      throw new Exception(
-                          "Selecciona una fuente de transmision");
-
-                  try
-                  {
-                      if(!selected.Internal)
-                      {
-                          using var en=
-                              new MMDeviceEnumerator();
-
-                          streamDevice=
-                              en.GetDevice(selected.Id);
-                      }
-
-                      radio.Start(
-                          streamDevice,host.Text,
-                          (int)port.Value,mount.Text,
-                          user.Text,password.Text,
-                          selected.Loopback,
-                          selected.Internal?audio:null);
-
-                      reconnectAt=
-                          DateTime.UtcNow.AddSeconds(15);
-
-                      stableSince=DateTime.UtcNow;
-                  }
-                  catch
-                  {
-                      streamDevice?.Dispose();
-                      streamDevice=null;
-                      throw;
-                  }
-              }
-
-              """
-          )
-
-          patch(
-              "retryCount=0;\n                  radio.Stop();",
-              """retryCount=0;
-                  radio.Stop();
-
-                  streamDevice?.Dispose();
-                  streamDevice=null;"""
-          )
-
-          patch(
-              "status.Text=radio.Status;",
-              """UpdateSourceMeter();
-
-                  status.Text=radio.Status;"""
-          )
-
-          patch(
-              "radio.Dispose();",
-              """StopProbe();
-
-                  radio.Dispose();
-
-                  streamDevice?.Dispose();"""
-          )
-
-          p.write_text(s,encoding="utf-8")
-
-          p=Path("pc/DiciembreStudio.csproj")
-
-          s=p.read_text(encoding="utf-8-sig")
-
-          s=s.replace(
-              "<Version>1.2.2</Version>",
-              "<Version>1.3.0</Version>"
-          )
-
-          p.write_text(s,encoding="utf-8")
-
-          print("Studio PC 1.3 preparado")
-          '@ | Set-Content patch_pc13.py -Encoding UTF8
-
-          python patch_pc13.py
+          & ([scriptblock]::Create($script))
 
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
+
+          if (!(Test-Path "pc/Program.cs")) {
+            throw "No se genero el programa"
+          }
+
+          $installer = Get-Body `
+            "- name: Crear instalador PC 1.3" `
+            "- name: Subir instalador PC 1.3"
+
+          $installer |
+            Set-Content crear-instalador.ps1 -Encoding UTF8
 
       - name: Compilar Studio PC 1.3
         shell: pwsh
@@ -1223,44 +153,19 @@ jobs:
             exit $LASTEXITCODE
           }
 
-      - name: Crear instalador PC 1.3
+      - name: Crear instalador Windows
         shell: pwsh
         run: |
-          $lines = Get-Content `
-            ".github/workflows/studio-pc-11.yml" `
-            -Encoding UTF8
+          & ./crear-instalador.ps1
 
-          $a = 0..($lines.Length-1) |
-            Where-Object {
-              $lines[$_].Trim() -eq `
-                "- name: Crear instalador PC 1.1"
-            } | Select-Object -First 1
-
-          $b = 0..($lines.Length-1) |
-            Where-Object {
-              $lines[$_].Trim() -eq `
-                "- name: Subir instalador PC 1.1"
-            } | Select-Object -First 1
-
-          if ($null -eq $a -or $null -eq $b) {
-            throw "Instalador no encontrado"
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
           }
 
-          $script = (
-            $lines[($a+3)..($b-1)] |
-            ForEach-Object {
-              $_ -replace '^ {10}', ''
-            }
-          ) -join "`n"
-
-          $script=$script.Replace("1.1","1.3")
-
-          & ([scriptblock]::Create($script))
-
-      - name: Subir instalador PC 1.3
+      - name: Subir instalador corregido
         uses: actions/upload-artifact@v4
         with:
-          name: Diciembre-Studio-PRO-PC-1.3
+          name: Diciembre-Studio-PRO-PC-1.3-Corregida
           path: installer/*.exe
           if-no-files-found: error
 
@@ -1270,4 +175,3 @@ jobs:
           name: Diciembre-Studio-PC-Portable-1.3
           path: publish/
           if-no-files-found: error
-

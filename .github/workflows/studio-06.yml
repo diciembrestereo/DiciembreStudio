@@ -1,1 +1,311 @@
+name: Diciembre Studio PRO 0.6
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-06.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Preparar Studio 0.6
+        run: |
+          python3 - <<'PY'
+          import textwrap, subprocess
+          from pathlib import Path
 
+          lines = Path('.github/workflows/studio-05.yml').read_text().splitlines()
+          a = next(i for i,l in enumerate(lines) if l.strip() == '- name: Preparar Studio 0.5')
+          b = next(i for i,l in enumerate(lines) if l.strip() == '- name: Compilar Studio 0.5')
+          subprocess.run(['bash','-e'],input=textwrap.dedent('\n'.join(lines[a+2:b]))+'\n',text=True,check=True)
+
+          root = Path('app/src/main/java/com/diciembre/pro')
+
+          def patch(s,old,new):
+              if old not in s:
+                  raise RuntimeError('No encontrado: '+old)
+              return s.replace(old,new,1)
+
+          p = root/'Studio.java'
+          s = p.read_text()
+
+          s = patch(s,'String title(){','''boolean protectedSong(int n){
+            return (music!=null&&n==index)||(next!=null&&n==nextIndex);
+          }
+
+          int requestSlot(){
+            if(next!=null)return nextIndex+1;
+            if(music!=null)return index+1;
+            return 0;
+          }
+
+          void insertAt(int n,Uri u,String t){
+            songs.add(n,u);
+            titles.add(n,t);
+            if(index>=n)index++;
+            if(nextIndex>=n)nextIndex++;
+          }
+
+          void removeAt(int n){
+            songs.remove(n);
+            titles.remove(n);
+            if(index==n)index=-1;
+            else if(index>n)index--;
+            if(nextIndex==n)nextIndex=-1;
+            else if(nextIndex>n)nextIndex--;
+          }
+
+          void addRequests(List<Uri> list){
+            if(music==null)index=-1;
+            int n=requestSlot();
+            for(Uri u:list)
+              insertAt(n++,u,name(u));
+            message=next!=null?
+              "Peticiones después de la mezcla":
+              "Peticiones en Deck B";
+          }
+
+          boolean moveSong(int n,int direction){
+            int k=n+direction;
+
+            if(n<0||n>=songs.size()||
+               k<0||k>=songs.size()||
+               protectedSong(n)||protectedSong(k))
+              return false;
+
+            Collections.swap(songs,n,k);
+            Collections.swap(titles,n,k);
+
+            if(index==n)index=k;
+            else if(index==k)index=n;
+
+            if(nextIndex==n)nextIndex=k;
+            else if(nextIndex==k)nextIndex=n;
+
+            message="Orden actualizado";
+            return true;
+          }
+
+          boolean removeSong(int n){
+            if(n<0||n>=songs.size()||protectedSong(n))
+              return false;
+
+            removeAt(n);
+            message="Canción retirada de la lista";
+            return true;
+          }
+
+          boolean prioritize(int n){
+            if(n<0||n>=songs.size()||protectedSong(n))
+              return false;
+
+            Uri u=songs.get(n);
+            String t=titles.get(n);
+            removeAt(n);
+
+            if(music==null)index=-1;
+
+            insertAt(requestSlot(),u,t);
+            message="Petición prioritaria";
+            return true;
+          }
+
+          String title(){''')
+
+          s = patch(s,
+              'int i=successor();',
+              'int i=next!=null?nextIndex:successor();')
+
+          p.write_text(s)
+
+          p = root/'Main.java'
+          s = p.read_text()
+
+          s = patch(s,'V0.5','V0.6')
+
+          s = patch(s,
+              'TextView noteLabel;',
+              'TextView noteLabel,quickLevel;')
+
+          s = patch(s,
+              'section=panel("DECK B  /  SIGUIENTE");',
+              '''r=row(section);
+
+          button(r,"▼ Bajar música",BLUE,true,()->{
+            studio.manualDuck=true;
+          });
+
+          button(r,"▲ Subir música",0xff22654f,true,()->{
+            studio.manualDuck=false;
+          });
+
+          r=row(section);
+
+          button(r,"↺ Reiniciar + subir",0xff22654f,true,()->{
+            studio.manualDuck=false;
+            studio.restart();
+          });
+
+          button(r,"WhatsApp",BLUE,true,this::openWhatsApp);
+
+          quickLevel=text(section,"Volumen normal",12,GREEN);
+
+          section=panel("DECK B  /  SIGUIENTE");''')
+
+          s = patch(s,
+              'nextSong=text(section,"Sin canción",16,Color.WHITE);',
+              '''nextSong=text(section,"Sin canción",16,Color.WHITE);
+
+          button(section,
+            "+ AGREGAR PETICIONES AL DECK B",
+            BLUE,false,()->pick(13,true));
+
+          button(section,
+            "ORDENAR / QUITAR CANCIONES",
+            BLUE,false,this::showQueue);''')
+
+          s = patch(s,
+              'button(r,"Ver lista",BLUE,true,()->showQueue());',
+              'button(r,"Editar lista",BLUE,true,()->showQueue());')
+
+          a=s.index('void showQueue(){')
+          b=s.index('String time(int ms){',a)
+
+          s=s[:a]+'''void showQueue(){
+
+            if(studio.songs.isEmpty()){
+              toast("Lista vacía");
+              return;
+            }
+
+            String[] a=new String[studio.titles.size()];
+
+            int next=studio.next!=null?
+              studio.nextIndex:studio.successor();
+
+            for(int j=0;j<a.length;j++){
+
+              String mark=
+                j==studio.index&&studio.music!=null?
+                "AL AIRE · ":
+                j==next?"SIGUIENTE · ":"";
+
+              a[j]=(j+1)+". "+mark+studio.titles.get(j);
+            }
+
+            new AlertDialog.Builder(this)
+              .setTitle("Editar lista musical")
+              .setItems(a,(d,n)->songActions(n))
+              .setPositiveButton("Cerrar",null)
+              .show();
+          }
+
+          void songActions(int n){
+
+            if(n<0||n>=studio.songs.size())return;
+
+            if(studio.protectedSong(n)){
+              toast("Esta canción está sonando. No se puede mover ni quitar.");
+              showQueue();
+              return;
+            }
+
+            String[] actions={
+              "Poner como próxima",
+              "Subir una posición",
+              "Bajar una posición",
+              "Quitar de la lista"
+            };
+
+            new AlertDialog.Builder(this)
+              .setTitle(studio.titles.get(n))
+              .setItems(actions,(d,k)->{
+
+                if(k==3){
+
+                  new AlertDialog.Builder(this)
+                    .setMessage("¿Quitar solo de la lista? El archivo seguirá en tu celular.")
+                    .setPositiveButton("Quitar",(x,w)->{
+
+                      if(!studio.removeSong(n))
+                        toast("Canción en uso");
+
+                      showQueue();
+                    })
+                    .setNegativeButton("Cancelar",(x,w)->showQueue())
+                    .show();
+
+                  return;
+                }
+
+                boolean ok=k==0?
+                  studio.prioritize(n):
+                  studio.moveSong(n,k==1?-1:1);
+
+                if(!ok)
+                  toast("No se puede mover a esa posición");
+
+                showQueue();
+              })
+              .setNegativeButton("Volver",(d,w)->showQueue())
+              .show();
+          }
+
+          '''+s[b:]
+
+          s = patch(s,
+              'info.setText(studio.message);',
+              '''quickLevel.setText(
+            (studio.lowered()?
+              "Música atenuada":"Volumen normal")
+              +" · "+Math.round(studio.gain*studio.envelope)+" %");
+
+          info.setText(studio.message);''')
+
+          s = patch(s,
+              'if(r==10){',
+              'if(r==13){studio.addRequests(list);}\nelse if(r==10){')
+
+          p.write_text(s)
+
+          p=Path('app/build.gradle')
+          s=p.read_text()
+
+          s=patch(s,
+              "applicationId 'com.diciembre.studio.pro.v05'",
+              "applicationId 'com.diciembre.studio.pro.v06'")
+
+          s=patch(s,'versionCode 5','versionCode 6')
+
+          s=patch(s,
+              "versionName '0.5'",
+              "versionName '0.6'")
+
+          p.write_text(s)
+
+          p=Path('app/src/main/AndroidManifest.xml')
+          s=p.read_text()
+
+          s=patch(s,
+              'android:label="Diciembre Studio 0.5"',
+              'android:label="Diciembre Studio 0.6"')
+
+          p.write_text(s)
+          PY
+      - name: Compilar Studio 0.6
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-06
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

@@ -1,1 +1,1112 @@
+name: Diciembre Studio PRO 0.8
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-08.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Preparar Studio 0.8
+        run: |
+          python3 - <<'PY'
+          import textwrap, subprocess, base64, re
+          from pathlib import Path
 
+          lines=Path('.github/workflows/studio-07.yml').read_text().splitlines()
+          a=next(i for i,l in enumerate(lines) if l.strip()=='- name: Preparar Studio 0.7')
+          b=next(i for i,l in enumerate(lines) if l.strip()=='- name: Compilar Studio 0.7')
+          subprocess.run(['bash','-e'],input=textwrap.dedent('\n'.join(lines[a+2:b]))+'\n',text=True,check=True)
+
+          root=Path('app/src/main/java/com/diciembre/pro')
+
+          def patch(s,old,new):
+              if old not in s:
+                  raise RuntimeError('No encontrado: '+old)
+              return s.replace(old,new,1)
+
+          p=root/'Studio.java'
+          s=p.read_text()
+
+          s=patch(s,'MediaPlayer music,next,voice;',
+              '''MediaPlayer music,next,voice;
+            Automation automation;
+            MusicLibrary library;
+            volatile int fxMode=0;''')
+
+          s=patch(s,'h.post(tick);',
+              '''gain=prefs.getInt("musicGain",85);
+              padGain=prefs.getInt("padGain",60);
+              repeat=prefs.getBoolean("repeat",true);
+              fxMode=prefs.getInt("fxMode",0);
+              library=new MusicLibrary(this);
+              automation=new Automation(this);
+              library.restore();
+              h.post(tick);''')
+
+          s=patch(s,'boolean locked(){',
+              '''boolean locked(){
+              return automation!=null&&automation.running;
+            }
+
+            boolean oldLocked(){''')
+
+          s=patch(s,'message="Canciones cargadas: "+songs.size();',
+              '''library.remember(u,name(u));
+              message="Canciones cargadas: "+songs.size();''')
+
+          s=patch(s,'message="Orden actualizado";',
+              '''library.saveQueue();
+              message="Orden actualizado";''')
+
+          s=patch(s,'message="Canción retirada de la lista";',
+              '''library.saveQueue();
+              message="Canción retirada de la lista";''')
+
+          s=patch(s,'message="Petición prioritaria";',
+              '''library.saveQueue();
+              message="Petición prioritaria";''')
+
+          s=patch(s,'message=next!=null?',
+              '''for(Uri u:list)library.remember(u,name(u));
+              library.saveQueue();
+              message=next!=null?''')
+
+          s=patch(s,'message="Lista vacía";',
+              '''library.saveQueue();
+              message="Lista vacía";''')
+
+          s=patch(s,'message="Reproduciendo";',
+              '''automation.songStarted();
+              message="Reproduciendo";''')
+
+          a=s.index('void promote(){')
+          b=s.index('void cross(',a)
+          chunk=s[a:b]
+          j=chunk.rfind('}')
+          chunk=chunk[:j]+'automation.songStarted();\n'+chunk[j:]
+          s=s[:a]+chunk+s[b:]
+
+          s=patch(s,'}else if(!locked()&&successor()>=0){',
+              '''}else if(automation.onSongEnd()){
+                  message="Tanda comercial";
+                }else if(!locked()&&successor()>=0){''')
+
+          s=patch(s,'if(u==null||voice!=null)return;',
+              'if(u==null||voice!=null||automation.running)return;')
+
+          s=patch(s,'float target=lowered()?',
+              '''automation.tick();
+                  float target=lowered()?''')
+
+          s=patch(s,'if(!locked()&&playing()&&fade>0&&',
+              'if(!locked()&&!automation.pending&&playing()&&fade>0&&')
+
+          p.write_text(s)
+
+          p=root/'Main.java'
+          s=p.read_text()
+
+          s=patch(s,'V0.7','V0.8')
+          s=patch(s,'TextView noteLabel,quickLevel;',
+              'TextView noteLabel,quickLevel,automationInfo;')
+
+          s=patch(s,'text(body,"DICIEMBRE STUDIO",25,GOLD);',
+              '''ImageView logo=new ImageView(this);
+              logo.setImageResource(R.drawable.station);
+              logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+              body.addView(logo,new LinearLayout.LayoutParams(-1,dp(92)));
+              text(body,"DICIEMBRE STUDIO",25,GOLD);''')
+
+          s=patch(s,'n->studio.gain=n);',
+              '''n->{
+                studio.gain=n;
+                studio.prefs.edit().putInt("musicGain",n).apply();
+              });''')
+
+          s=patch(s,'n->studio.padGain=n);',
+              '''n->{
+                studio.padGain=n;
+                studio.prefs.edit().putInt("padGain",n).apply();
+              });''')
+
+          s=patch(s,'(v,c)->studio.repeat=c);',
+              '''(v,c)->{
+                studio.repeat=c;
+                studio.prefs.edit().putBoolean("repeat",c).apply();
+              });''')
+
+          s=patch(s,'info=text(body,"Estudio listo",12,GOLD);',
+              '''extras();
+              info=text(body,"Estudio listo",12,GOLD);''')
+
+          s=patch(s,'void showQueue(){',
+              '''void extras(){
+              Automation a=studio.automation;
+
+              LinearLayout p=panel("AUTOMATIZACIÓN RADIAL");
+
+              CheckBox ads=new CheckBox(this);
+              ads.setText("Publicidad automática cada hora");
+              ads.setChecked(a.adsEnabled);
+              p.addView(ads);
+
+              ads.setOnCheckedChangeListener((v,c)->{
+                a.adsEnabled=c;
+                if(!c)a.pending=false;
+                a.save();
+              });
+
+              button(p,"Seleccionar cuñas comerciales",
+                BLUE,false,()->pick(14,true));
+
+              slider(p,"Hora inicial",23,a.startHour,n->{
+                a.startHour=n;a.save();
+              });
+
+              slider(p,"Hora final",23,a.endHour,n->{
+                a.endHour=n;a.save();
+              });
+
+              button(p,"Terminar tanda actual",RED,false,a::finish);
+
+              slider(p,"Pisador cada N canciones (0 = OFF)",
+                10,a.padEvery,n->{
+                  a.padEvery=n;
+                  a.songCount=0;
+                  a.save();
+                });
+
+              automationInfo=text(p,"Automatización lista",
+                12,GREEN);
+
+              p=panel("BIBLIOTECA MUSICAL");
+
+              button(p,"Importar carpeta de música",BLUE,false,()->{
+                startActivityForResult(
+                  new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                  .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),15);
+              });
+
+              button(p,"Buscar canción",BLUE,false,
+                this::browseLibrary);
+
+              button(p,"Guardar lista con nombre",BLUE,false,()->{
+                EditText name=new EditText(this);
+                name.setSingleLine(true);
+                name.setHint("Nombre del programa");
+
+                new AlertDialog.Builder(this)
+                  .setTitle("Guardar programación")
+                  .setView(name)
+                  .setPositiveButton("Guardar",(d,w)->{
+                    studio.library.saveNamed(
+                      name.getText().toString().trim());
+                  })
+                  .setNegativeButton("Cancelar",null)
+                  .show();
+              });
+
+              button(p,"Cargar lista guardada",BLUE,false,()->{
+                String[] names=studio.library.names();
+
+                if(names.length==0){
+                  toast("No hay listas guardadas");
+                  return;
+                }
+
+                new AlertDialog.Builder(this)
+                  .setTitle("Listas guardadas")
+                  .setItems(names,(d,n)->{
+                    studio.library.loadNamed(names[n]);
+                  }).show();
+              });
+
+              p=panel("PROCESADOR DE AUDIO");
+
+              Spinner fx=spinner(p,
+                "Desactivado",
+                "Radio equilibrada",
+                "Radio intensa");
+
+              fx.setSelection(studio.fxMode);
+
+              fx.setOnItemSelectedListener(
+                new AdapterView.OnItemSelectedListener(){
+                  public void onItemSelected(
+                    AdapterView<?> v,View item,int n,long id){
+                    studio.fxMode=n;
+                    studio.prefs.edit().putInt("fxMode",n).apply();
+                  }
+                  public void onNothingSelected(AdapterView<?> v){}
+                });
+
+              text(p,"Compresor, EQ suave y limitador de salida.",
+                12,Color.WHITE);
+              text(p,"El procesador actúa sobre el audio transmitido.",
+                12,0xffaebdca);
+            }
+
+            void browseLibrary(){
+              LinearLayout box=new LinearLayout(this);
+              box.setOrientation(1);
+
+              EditText search=new EditText(this);
+              search.setSingleLine(true);
+              search.setHint("Buscar por nombre o artista");
+              box.addView(search);
+
+              ListView results=new ListView(this);
+              box.addView(results,new LinearLayout.LayoutParams(
+                -1,dp(360)));
+
+              ArrayList<Uri> found=new ArrayList<>();
+              ArrayList<String> names=new ArrayList<>();
+
+              ArrayAdapter<String> adapter=new ArrayAdapter<>(
+                this,android.R.layout.simple_list_item_1,names);
+
+              results.setAdapter(adapter);
+
+              Runnable update=()->{
+                found.clear();
+                names.clear();
+                String q=search.getText().toString()
+                  .toLowerCase(Locale.ROOT);
+
+                for(java.util.Map.Entry<String,String> e:
+                    studio.library.entries.entrySet()){
+
+                  if(e.getValue().toLowerCase(Locale.ROOT)
+                    .contains(q)){
+
+                    found.add(Uri.parse(e.getKey()));
+                    names.add(e.getValue());
+
+                    if(found.size()>=250)break;
+                  }
+                }
+                adapter.notifyDataSetChanged();
+              };
+
+              search.addTextChangedListener(
+                new android.text.TextWatcher(){
+                  public void beforeTextChanged(
+                    CharSequence s,int start,int count,int after){}
+                  public void onTextChanged(
+                    CharSequence s,int start,int before,int count){
+                    update.run();
+                  }
+                  public void afterTextChanged(
+                    android.text.Editable e){}
+                });
+
+              AlertDialog dialog=new AlertDialog.Builder(this)
+                .setTitle("Biblioteca musical")
+                .setView(box)
+                .setNegativeButton("Cerrar",null)
+                .create();
+
+              results.setOnItemClickListener((v,item,n,id)->{
+                if(n>=found.size())return;
+
+                Uri u=found.get(n);
+
+                new AlertDialog.Builder(this)
+                  .setTitle(names.get(n))
+                  .setItems(new String[]{
+                    "Agregar al Deck B",
+                    "Agregar al final de la lista"
+                  },(d,k)->{
+
+                    if(k==0)
+                      studio.addRequests(
+                        java.util.Collections.singletonList(u));
+                    else studio.add(u);
+
+                    studio.library.saveQueue();
+                    toast("Canción agregada");
+                    dialog.dismiss();
+                  }).show();
+              });
+
+              update.run();
+              dialog.show();
+            }
+
+            void showQueue(){''')
+
+          s=patch(s,'info.setText(studio.message);',
+              '''automationInfo.setText(studio.automation.status()
+                +" | Biblioteca: "+studio.library.entries.size()
+                +" canciones");
+              info.setText(studio.message);''')
+
+          s=patch(s,'if(c!=RESULT_OK||d==null)return;',
+              '''if(c!=RESULT_OK||d==null)return;
+
+              if(r==15){
+                Uri tree=d.getData();
+                if(tree==null)return;
+
+                try{
+                  getContentResolver()
+                    .takePersistableUriPermission(tree,1);
+                }catch(Exception e){
+                  toast("Permiso de carpeta no disponible");
+                  return;
+                }
+
+                toast("Importando biblioteca");
+
+                new Thread(()->{
+                  try{
+                    java.util.Map<String,String> map=
+                      MusicLibrary.scan(this,tree);
+
+                    runOnUiThread(()->{
+                      studio.library.entries.putAll(map);
+                      studio.library.saveIndex();
+                      studio.message="Biblioteca importada: "+map.size();
+                      toast(studio.message);
+                    });
+
+                  }catch(Exception e){
+                    runOnUiThread(()->toast("Error leyendo carpeta"));
+                  }
+                }).start();
+
+                return;
+              }''')
+
+          s=patch(s,'if(r==13){studio.addRequests(list);}',
+              '''if(r==14){
+                studio.automation.setAds(list);
+              }else if(r==13){
+                studio.addRequests(list);
+              }''')
+
+          s=patch(s,'for(Uri u:list)studio.add(u);',
+              '''for(Uri u:list)studio.add(u);
+                studio.library.saveQueue();''')
+
+          p.write_text(s)
+
+          p=root/'Encoder.java'
+          s=p.read_text()
+
+          s=patch(s,'AudioRecord rec=null;\n                MediaCodec codec=null;',
+              '''AudioRecord rec=null;
+                MediaCodec codec=null;''') if False else s
+
+          a=s.index('void stream(Intent i){')
+          pre=s[:a]
+          tail=s[a:]
+
+          tail=patch(tail,'MediaCodec codec=null;',
+              '''MediaCodec codec=null;
+              RadioLink link=null;
+              AudioFx fx=new AudioFx();''')
+
+          a=tail.index('String host=i.getStringExtra("host");')
+          b=tail.index('i.removeExtra("password");',a)
+          b+=len('i.removeExtra("password");')
+          tail=tail[:a]+'''link=new RadioLink(this,i);
+              '''+tail[b:]
+
+          tail=patch(tail,'state="EN DIRECTO · AAC 64 kbps";',
+              'link.start();')
+
+          tail=patch(tail,'int peak=0;',
+              '''fx.apply(pcm,size,Studio.get(this).fxMode);
+                    int peak=0;''')
+
+          tail=patch(tail,'out.write(adts);',
+              '''link.offer(adts,data);''')
+
+          tail=patch(tail,'out.write(data);','')
+          tail=patch(tail,'out.flush();','')
+
+          tail=patch(tail,'halt();',
+              '''halt();
+                if(link!=null)link.close();''')
+
+          p.write_text(pre+tail)
+
+          p=Path('app/build.gradle')
+          s=p.read_text()
+          s=patch(s,"applicationId 'com.diciembre.studio.pro.v07'",
+              "applicationId 'com.diciembre.studio.pro.v08'")
+          s=patch(s,'versionCode 7','versionCode 8')
+          s=patch(s,"versionName '0.7'","versionName '0.8'")
+          p.write_text(s)
+
+          p=Path('app/src/main/AndroidManifest.xml')
+          s=p.read_text()
+          s=patch(s,'android:label="Diciembre Studio 0.7"',
+              'android:label="Diciembre Studio 0.8"')
+          s=patch(s,'@android:drawable/ic_media_play',
+              '@drawable/station')
+          p.write_text(s)
+
+          logo=Path('app/src/main/res/drawable-nodpi/station.png')
+          logo.parent.mkdir(parents=True,exist_ok=True)
+          logo.write_bytes(base64.b64decode(
+          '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'
+          ))
+          PY
+          cat > app/src/main/java/com/diciembre/pro/Automation.java <<'EOF'
+          package com.diciembre.pro;
+
+          import android.media.MediaPlayer;
+          import android.net.Uri;
+          import java.util.*;
+          import org.json.*;
+
+          class Automation {
+            final Studio s;
+            final ArrayList<Uri> ads=new ArrayList<>();
+            ArrayList<Uri> block=new ArrayList<>();
+
+            boolean adsEnabled=false;
+            boolean pending=false;
+            boolean running=false;
+            int startHour=7,endHour=23;
+            int padEvery=0,songCount=0,padCursor=0;
+            int adIndex=0;
+            long lastHour=-1;
+            MediaPlayer ad;
+
+            Automation(Studio studio){
+              s=studio;
+              adsEnabled=s.prefs.getBoolean("adsEnabled",false);
+              startHour=s.prefs.getInt("adStart",7);
+              endHour=s.prefs.getInt("adEnd",23);
+              padEvery=s.prefs.getInt("padEvery",0);
+
+              try{
+                JSONArray a=new JSONArray(
+                  s.prefs.getString("ads","[]"));
+                for(int i=0;i<a.length();i++)
+                  ads.add(Uri.parse(a.getString(i)));
+              }catch(Exception e){}
+            }
+
+            void save(){
+              JSONArray a=new JSONArray();
+
+              for(Uri u:ads)a.put(u.toString());
+
+              s.prefs.edit()
+                .putBoolean("adsEnabled",adsEnabled)
+                .putInt("adStart",startHour)
+                .putInt("adEnd",endHour)
+                .putInt("padEvery",padEvery)
+                .putString("ads",a.toString())
+                .apply();
+            }
+
+            void setAds(List<Uri> list){
+              ads.clear();
+              ads.addAll(list);
+              save();
+              s.message=ads.size()+" cuñas programadas";
+            }
+
+            boolean onAir(){
+              return Encoder.state.startsWith("EN DIRECTO");
+            }
+
+            void tick(){
+              if(!Encoder.active){
+                lastHour=-1;
+                pending=false;
+                if(running)finish();
+                return;
+              }
+
+              long hour=System.currentTimeMillis()/3600000L;
+
+              if(lastHour==-1){
+                lastHour=hour;
+                return;
+              }
+
+              if(hour!=lastHour){
+                lastHour=hour;
+
+                int h=Calendar.getInstance()
+                  .get(Calendar.HOUR_OF_DAY);
+
+                boolean allowed=startHour<=endHour?
+                  h>=startHour&&h<=endHour:
+                  h>=startHour||h<=endHour;
+
+                if(adsEnabled&&allowed&&!ads.isEmpty()&&!running)
+                  pending=true;
+              }
+            }
+
+            boolean onSongEnd(){
+              tick();
+
+              if(!pending||!adsEnabled||!onAir()||
+                running||s.voice!=null||s.manualDuck||
+                s.external()||ads.isEmpty())
+                return false;
+
+              pending=false;
+              running=true;
+              block=new ArrayList<>(ads);
+              adIndex=0;
+              nextAd();
+
+              return true;
+            }
+
+            void nextAd(){
+              s.drop(ad);
+              ad=null;
+
+              if(!running)return;
+
+              if(adIndex>=block.size()){
+                finish();
+                return;
+              }
+
+              try{
+                Uri u=block.get(adIndex++);
+                ad=s.player(u);
+                s.volume(ad,0.9f);
+
+                ad.setOnCompletionListener(x->nextAd());
+
+                ad.setOnErrorListener((x,w,e)->{
+                  s.h.post(()->nextAd());
+                  return true;
+                });
+
+                ad.start();
+                s.message="Publicidad: "+s.name(u);
+
+              }catch(Exception e){
+                s.h.post(()->nextAd());
+              }
+            }
+
+            void finish(){
+              if(!running)return;
+
+              running=false;
+              s.drop(ad);
+              ad=null;
+
+              int n=s.successor();
+              if(n>=0)s.play(n);
+            }
+
+            void songStarted(){
+              if(!onAir()||padEvery<=0||
+                running||pending)return;
+
+              songCount++;
+
+              if(songCount<padEvery)return;
+              songCount=0;
+
+              for(int k=0;k<12;k++){
+                int n=padCursor++%12;
+
+                if(s.pads[n]!=null&&s.padPlayers[n]==null){
+                  s.launchPad(n);
+                  break;
+                }
+              }
+            }
+
+            String status(){
+              if(running)
+                return "PUBLICIDAD "+adIndex+"/"+block.size();
+
+              if(pending)return "Tanda pendiente";
+
+              return "Cuñas: "+ads.size()+
+                " | Automático: "+
+                (adsEnabled?"ON":"OFF");
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/diciembre/pro/MusicLibrary.java <<'EOF'
+          package com.diciembre.pro;
+
+          import android.content.*;
+          import android.net.Uri;
+          import android.database.Cursor;
+          import android.provider.DocumentsContract;
+          import java.util.*;
+          import org.json.*;
+
+          class MusicLibrary {
+            final Studio s;
+
+            final LinkedHashMap<String,String> entries=
+              new LinkedHashMap<>();
+
+            MusicLibrary(Studio studio){
+              s=studio;
+              try{
+                JSONObject j=new JSONObject(
+                  s.prefs.getString("library","{}"));
+
+                Iterator<String> keys=j.keys();
+
+                while(keys.hasNext()){
+                  String k=keys.next();
+                  entries.put(k,j.getString(k));
+                }
+              }catch(Exception e){}
+            }
+
+            void remember(Uri u,String name){
+              entries.put(u.toString(),
+                name==null?u.toString():name);
+            }
+
+            void saveIndex(){
+              JSONObject j=new JSONObject();
+
+              try{
+                for(Map.Entry<String,String> e:entries.entrySet())
+                  j.put(e.getKey(),e.getValue());
+              }catch(Exception e){}
+
+              s.prefs.edit()
+                .putString("library",j.toString()).apply();
+            }
+
+            String serialize(){
+              JSONArray j=new JSONArray();
+
+              for(Uri u:s.songs)j.put(u.toString());
+
+              return j.toString();
+            }
+
+            void saveQueue(){
+              s.prefs.edit()
+                .putString("queue",serialize()).apply();
+              saveIndex();
+            }
+
+            void restore(){
+              try{
+                JSONArray j=new JSONArray(
+                  s.prefs.getString("queue","[]"));
+
+                for(int i=0;i<j.length();i++){
+                  Uri u=Uri.parse(j.getString(i));
+                  String title=entries.get(u.toString());
+
+                  if(title==null)title=s.name(u);
+
+                  s.songs.add(u);
+                  s.titles.add(title);
+                }
+
+                s.message="Lista recuperada: "+s.songs.size();
+
+              }catch(Exception e){}
+            }
+
+            void saveNamed(String name){
+              if(name.isEmpty()){
+                s.message="Escribe un nombre";
+                return;
+              }
+
+              s.prefs.edit().putString(
+                "playlist:"+name,serialize()).apply();
+
+              saveIndex();
+              s.message="Lista guardada: "+name;
+            }
+
+            String[] names(){
+              ArrayList<String> result=new ArrayList<>();
+
+              for(String k:s.prefs.getAll().keySet())
+                if(k.startsWith("playlist:"))
+                  result.add(k.substring(9));
+
+              Collections.sort(result);
+
+              return result.toArray(new String[0]);
+            }
+
+            void loadNamed(String name){
+              try{
+                JSONArray j=new JSONArray(
+                  s.prefs.getString("playlist:"+name,"[]"));
+
+                for(int i=0;i<j.length();i++){
+                  Uri u=Uri.parse(j.getString(i));
+                  String title=entries.get(u.toString());
+
+                  if(title==null)title=s.name(u);
+
+                  s.songs.add(u);
+                  s.titles.add(title);
+                }
+
+                saveQueue();
+                s.message="Lista agregada: "+name;
+
+              }catch(Exception e){
+                s.message="Error cargando lista";
+              }
+            }
+
+            static Map<String,String> scan(Context c,Uri tree){
+              LinkedHashMap<String,String> out=
+                new LinkedHashMap<>();
+
+              walk(c,tree,
+                DocumentsContract.getTreeDocumentId(tree),
+                out,0,new int[]{0});
+
+              return out;
+            }
+
+            static void walk(Context c,Uri tree,String id,
+              Map<String,String> out,int depth,int[] visited){
+
+              if(depth>15||visited[0]>=6000)return;
+
+              Uri children=DocumentsContract
+                .buildChildDocumentsUriUsingTree(tree,id);
+
+              String[] columns={
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+              };
+
+              try(Cursor rows=c.getContentResolver()
+                .query(children,columns,null,null,null)){
+
+                if(rows==null)return;
+
+                while(rows.moveToNext()&&visited[0]<6000){
+
+                  visited[0]++;
+
+                  String child=rows.getString(0);
+                  String name=rows.getString(1);
+                  String type=rows.getString(2);
+
+                  if(DocumentsContract.Document.MIME_TYPE_DIR
+                    .equals(type)){
+
+                    walk(c,tree,child,out,depth+1,visited);
+
+                  }else if((type!=null&&type.startsWith("audio/"))||
+                    (name!=null&&name.toLowerCase(Locale.ROOT)
+                    .matches(".*\\.(mp3|wav|aac|m4a|ogg|opus|flac)$"))){
+
+                    Uri u=DocumentsContract
+                      .buildDocumentUriUsingTree(tree,child);
+
+                    out.put(u.toString(),
+                      name==null?child:name);
+                  }
+                }
+              }
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/diciembre/pro/AudioFx.java <<'EOF'
+          package com.diciembre.pro;
+
+          class AudioFx {
+
+            final float[] low=new float[2];
+            final float[] smooth=new float[2];
+
+            float envelope=0;
+            float compGain=1;
+
+            void apply(byte[] pcm,int size,int mode){
+
+              if(mode==0)return;
+
+              float threshold=mode==1?0.55f:0.40f;
+              float ratio=mode==1?3f:5f;
+              float makeup=mode==1?1.10f:1.20f;
+
+              for(int i=0;i+3<size;i+=4){
+
+                float[] x=new float[2];
+
+                for(int ch=0;ch<2;ch++){
+
+                  int j=i+ch*2;
+
+                  float input=(short)(
+                    (pcm[j]&255)|(pcm[j+1]<<8))/32768f;
+
+                  low[ch]+=0.024f*(input-low[ch]);
+                  smooth[ch]+=0.35f*(input-smooth[ch]);
+
+                  float high=input-smooth[ch];
+
+                  x[ch]=input+0.08f*low[ch]+0.04f*high;
+                }
+
+                float peak=Math.max(
+                  Math.abs(x[0]),Math.abs(x[1]));
+
+                envelope+=(peak-envelope)*
+                  (peak>envelope?0.025f:0.0003f);
+
+                float desired=1f;
+
+                if(envelope>threshold)
+                  desired=(threshold+
+                    (envelope-threshold)/ratio)/envelope;
+
+                compGain+=(desired-compGain)*0.01f;
+
+                for(int ch=0;ch<2;ch++){
+
+                  float v=x[ch]*compGain*makeup;
+
+                  v=Math.max(-0.94f,Math.min(0.94f,v));
+
+                  int sample=Math.round(v*32767);
+                  int j=i+ch*2;
+
+                  pcm[j]=(byte)sample;
+                  pcm[j+1]=(byte)(sample>>8);
+                }
+              }
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/diciembre/pro/RadioLink.java <<'EOF'
+          package com.diciembre.pro;
+
+          import android.content.Intent;
+          import android.os.SystemClock;
+          import java.io.*;
+          import java.net.*;
+          import java.util.concurrent.*;
+
+          class RadioLink {
+
+            final Encoder owner;
+            final Intent config;
+
+            final ArrayBlockingQueue<byte[]> frames=
+              new ArrayBlockingQueue<>(100);
+
+            volatile boolean connected=false;
+            volatile boolean closed=false;
+            volatile long lastWrite=0;
+
+            Thread thread;
+
+            RadioLink(Encoder e,Intent i){
+              owner=e;
+              config=i;
+            }
+
+            void start(){
+              thread=new Thread(this::loop,"RadioReconnect");
+              thread.start();
+            }
+
+            void offer(byte[] header,byte[] audio){
+
+              if(!connected||closed)return;
+
+              if(SystemClock.elapsedRealtime()-lastWrite>12000){
+                disconnect();
+                return;
+              }
+
+              byte[] data=new byte[
+                header.length+audio.length];
+
+              System.arraycopy(header,0,data,0,header.length);
+
+              System.arraycopy(audio,0,data,header.length,
+                audio.length);
+
+              if(!frames.offer(data)){
+                frames.poll();
+                frames.offer(data);
+              }
+            }
+
+            OutputStream connect()throws Exception{
+
+              String host=config.getStringExtra("host");
+              int port=config.getIntExtra("port",9027);
+              String pass=config.getStringExtra("password");
+
+              Socket socket=new Socket();
+              owner.socket=socket;
+
+              if(closed||owner.stop){
+                socket.close();
+                throw new IOException("Cancelado");
+              }
+
+              socket.connect(
+                new InetSocketAddress(host,port),8000);
+
+              socket.setSoTimeout(8000);
+
+              OutputStream out=socket.getOutputStream();
+              InputStream in=socket.getInputStream();
+
+              if(config.getIntExtra("protocol",0)==1){
+
+                owner.send(out,pass+"\r\n");
+
+                if(!owner.line(in).startsWith("OK2"))
+                  throw new IOException("Shoutcast rechazado");
+
+                owner.send(out,
+                  "icy-name:Diciembre Stereo\r\n"+
+                  "icy-br:64\r\nicy-pub:0\r\n"+
+                  "content-type:audio/aac\r\n\r\n");
+
+              }else{
+
+                String auth=android.util.Base64.encodeToString(
+                  (config.getStringExtra("user")+":"+pass)
+                    .getBytes("UTF-8"),2);
+
+                owner.send(out,
+                  "PUT "+config.getStringExtra("mount")+
+                  " HTTP/1.1\r\n"+
+                  "Host: "+host+":"+port+"\r\n"+
+                  "Authorization: Basic "+auth+"\r\n"+
+                  "Content-Type: audio/aac\r\n"+
+                  "Ice-Name: Diciembre Stereo\r\n"+
+                  "Ice-Bitrate: 64\r\n"+
+                  "Expect: 100-continue\r\n\r\n");
+
+                String reply=owner.line(in);
+
+                if(!reply.matches("HTTP/[^ ]+ (100|200)( .*)?"))
+                  throw new IOException(reply);
+
+                int count=0;
+
+                while(!owner.line(in).isEmpty())
+                  if(++count>100)
+                    throw new IOException("Respuesta inválida");
+              }
+
+              return out;
+            }
+
+            void loop(){
+
+              int attempt=0;
+
+              while(!closed&&!owner.stop){
+
+                try{
+
+                  Encoder.state=attempt==0?
+                    "Conectando...":
+                    "Reconectando · intento "+attempt;
+
+                  OutputStream out=connect();
+
+                  frames.clear();
+                  lastWrite=SystemClock.elapsedRealtime();
+                  connected=true;
+                  attempt=0;
+
+                  Encoder.state="EN DIRECTO · AAC 64 kbps";
+
+                  while(!closed&&!owner.stop&&connected){
+
+                    byte[] data=frames.poll(
+                      300,TimeUnit.MILLISECONDS);
+
+                    if(data==null)continue;
+
+                    out.write(data);
+                    out.flush();
+
+                    lastWrite=SystemClock.elapsedRealtime();
+                  }
+
+                }catch(Exception e){
+
+                  if(!closed&&!owner.stop)
+                    Encoder.state="Sin conexión · reintentando";
+
+                }finally{
+                  disconnect();
+                  frames.clear();
+                }
+
+                if(closed||owner.stop)break;
+
+                attempt++;
+
+                try{
+                  Thread.sleep(Math.min(30000,attempt*5000L));
+                }catch(InterruptedException e){
+                  if(closed)break;
+                }
+              }
+
+              config.removeExtra("password");
+            }
+
+            void disconnect(){
+              connected=false;
+
+              try{
+                if(owner.socket!=null)
+                  owner.socket.close();
+              }catch(Exception e){}
+            }
+
+            void close(){
+              closed=true;
+              disconnect();
+              frames.clear();
+
+              if(thread!=null)thread.interrupt();
+            }
+          }
+          EOF
+      - name: Compilar Studio 0.8
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-08
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+ 

@@ -20,388 +20,1425 @@ jobs:
           gradle-version: '8.9'
       - name: Crear Studio PRO
         run: |
-          python3 - <<'PY'
-          import re, textwrap, subprocess
-          from pathlib import Path
-
-          original = Path('.github/workflows/apk.yml').read_text()
-          match = re.search(r'(?ms)^      - name: Crear aplicación\n        run: \|\n(.*?)^      - name: Compilar APK', original)
-          if not match:
-              raise RuntimeError('No se encontró el código original')
-          subprocess.run(['bash','-e'], input=textwrap.dedent(match.group(1)), text=True, check=True)
-
-          root = Path('app/src/main/java/com/diciembre/studio')
-          p = root / 'Main.java'
-          s = p.read_text()
-
-                    def change(old,new):
-              global s
-              if old in s:
-                  s=s.replace(old,new)
-              else:
-                  pattern=r'\s+'.join(re.escape(part) for part in old.split())
-                  s,n=re.subn(pattern,lambda m:new,s)
-                  if n==0:
-                      raise RuntimeError('No encontrado: '+old[:100])
-
-
-          change('LinearLayout layout;', '''LinearLayout layout;
-            ProgressBar progress, meter;
-            TextView upcoming, externalInfo;
-            Button manual;
-            SeekBar cross;
-            EditText user;
-            static boolean autoDuck=true;
-            static boolean manualDuck=false;
-            static int duckPercent=35;
-            static float envelope=1f;
-            float manualMix=-1f;
-            Button[] padUI=new Button[12];
-            int[] colors={0xff28547a,0xff21644f,0xff75404b,0xff62477d};
-            float musicLevel(){return gain/100f*envelope;}
-            String time(int ms){
-              int sec=ms/1000;
-              return String.format(java.util.Locale.US,"%02d:%02d",sec/60,sec%60);
+          mkdir -p app/src/main/java/com/diciembre/pro
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+            repositories {
+              google()
+              mavenCentral()
+              gradlePluginPortal()
             }
-          ''')
+          }
+          dependencyResolutionManagement {
+            repositories {
+              google()
+              mavenCentral()
+            }
+          }
+          rootProject.name = 'DiciembreStudioPRO'
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins {
+            id 'com.android.application' version '8.7.3'
+          }
+          android {
+            namespace 'com.diciembre.pro'
+            compileSdk 35
+            defaultConfig {
+              applicationId 'com.diciembre.studio.pro'
+              minSdk 29
+              targetSdk 34
+              versionCode 4
+              versionName '0.4'
+            }
+            compileOptions {
+              sourceCompatibility JavaVersion.VERSION_17
+              targetCompatibility JavaVersion.VERSION_17
+            }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+            <application
+              android:label="Diciembre Studio PRO"
+              android:theme="@android:style/Theme.Material.NoActionBar"
+              android:allowBackup="false"
+              android:allowAudioPlaybackCapture="true"
+              android:icon="@android:drawable/ic_media_play">
+              <activity
+                android:name=".Main"
+                android:exported="true"
+                android:launchMode="singleTop"
+                android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+                <intent-filter>
+                  <action android:name="android.intent.action.SEND"/>
+                  <category android:name="android.intent.category.DEFAULT"/>
+                  <data android:mimeType="audio/*"/>
+                </intent-filter>
+              </activity>
+              <service
+                android:name=".Encoder"
+                android:exported="false"
+                android:foregroundServiceType="mediaProjection"/>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/diciembre/pro/Studio.java <<'EOF'
+          package com.diciembre.pro;
 
-          change('t.setText(s);t.setTextSize(17);',
-                 't.setText(s);t.setTextSize(14);t.setTextColor(0xffedf3f8);t.setPadding(0,12,0,8);')
+          import android.content.*;
+          import android.media.*;
+          import android.net.Uri;
+          import android.os.*;
+          import android.database.Cursor;
+          import android.provider.OpenableColumns;
+          import java.util.*;
 
-          change('b.setText(s);layout.addView(b);',
-                 '''b.setText(s);
-              b.setTextSize(12);
-              b.setTextColor(0xffffffff);
-              b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
-                s.equals("SALIR AL AIRE")?0xffb32639:
-                s.equals("DETENER EMISIÓN")?0xff65404a:0xff253b50));
-              layout.addView(b);''')
+          public class Studio {
+            static Studio instance;
+            static Studio get(Context c){
+              if(instance==null)
+                instance=new Studio(c.getApplicationContext());
+              return instance;
+            }
 
-          change('layout.setBackgroundColor(0xff142820);',
-                 'layout.setBackgroundColor(0xff101720);')
+            final Context ctx;
+            final Handler h=new Handler(Looper.getMainLooper());
+            final SharedPreferences prefs;
+            final ArrayList<Uri> songs=new ArrayList<>();
+            final ArrayList<String> titles=new ArrayList<>();
+            final Uri[] pads=new Uri[12];
+            final String[] padNames=new String[12];
+            final MediaPlayer[] padPlayers=new MediaPlayer[12];
 
-          change('label("DICIEMBRE RADIO STUDIO").setTextSize(24);',
-                 '''getWindow().setStatusBarColor(0xff101720);
-              getWindow().setNavigationBarColor(0xff101720);
-              label("◉  DICIEMBRE STUDIO PRO").setTextSize(23);
-              label("DIGITAL RADIO SYSTEM   /   V0.4").setTextColor(0xffffcb68);''')
+            MediaPlayer music,next,voice;
+            int index=-1;
+            int nextIndex=-1;
+            int fade=4;
+            int gain=85;
+            int padGain=60;
+            int duckPercent=35;
+            boolean autoDuck=true;
+            boolean manualDuck=false;
+            boolean repeat=true;
+            boolean wasPlaying=false;
+            int voiceMode=0;
+            float envelope=1f;
+            float manualMix=-1f;
+            float mixProgress=0f;
+            long fadeStart;
+            int fadeLength=4000;
+            String message="Estudio listo";
 
-          change('status=label("Fuera del aire");',
-                 '''status=label("FUERA DEL AIRE");
-              status.setTextSize(18);
-              meter=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-              meter.setMax(100);layout.addView(meter);
-              LinearLayout mainLayout=layout;
-              LinearLayout config=new LinearLayout(this);
-              config.setOrientation(1);
-              button("AJUSTES DEL SERVIDOR",()->config.setVisibility(
-                config.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
-              mainLayout.addView(config);
-              layout=config;
-              SharedPreferences prefs=getSharedPreferences("radio",0);
+            Studio(Context c){
+              ctx=c;
+              prefs=c.getSharedPreferences("studio",0);
               autoDuck=prefs.getBoolean("autoDuck",true);
               duckPercent=prefs.getInt("duckPercent",35);
-              config.setVisibility(prefs.contains("host")?View.GONE:View.VISIBLE);
-              for(int j=0;j<12;j++){
-                String saved=prefs.getString("pad"+j,null);
-                if(saved!=null&&pads[j]==null)pads[j]=Uri.parse(saved);
+              fade=prefs.getInt("fade",4);
+              for(int i=0;i<12;i++){
+                String u=prefs.getString("pad"+i,null);
+                if(u!=null)pads[i]=Uri.parse(u);
+                padNames[i]=pads[i]==null?"PAD "+(i+1):name(pads[i]);
               }
-          ''')
-
-          change('host=field("Servidor","");',
-                 'host=field("Servidor",prefs.getString("host",""));')
-          change('port=field("Puerto de fuente","9027");',
-                 'port=field("Puerto de fuente",prefs.getString("port","9027"));')
-          change('mount=field("Mountpoint Icecast","/stream");',
-                 'mount=field("Mountpoint Icecast",prefs.getString("mount","/stream"));')
-
-          change('protocol=spinner("Icecast","Shoutcast clásico");',
-                 '''user=field("Usuario Icecast",prefs.getString("user","source"));
-              protocol=spinner("Icecast","Shoutcast clásico");
-              protocol.setSelection(prefs.getInt("protocol",0));
-              layout=mainLayout;''')
-
-          change('song=label("Sin canción");',
-                 '''song=label("Sin canción");
-              song.setTextSize(21);
-              song.setTextColor(0xff65d9b6);
-              progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-              progress.setMax(1000);
-              layout.addView(progress);
-              upcoming=label("SIGUIENTE: —");''')
-
-          change('slider("Volumen música",100,gain,n->{gain=n;',
-                 '''label("MEZCLADOR");
-              CheckBox duck=new CheckBox(this);
-              duck.setText("Atenuación automática del audio externo");
-              duck.setTextColor(0xffffffff);
-              duck.setChecked(autoDuck);
-              layout.addView(duck);
-              duck.setOnCheckedChangeListener((v,c)->{
-                autoDuck=c;
-                prefs.edit().putBoolean("autoDuck",c).apply();
-              });
-              externalInfo=label("Detector externo: inactivo");
-              slider("Nivel de música durante audio externo (%)",100,duckPercent,n->{
-                duckPercent=n;
-                prefs.edit().putInt("duckPercent",n).apply();
-              });
-              manual=new Button(this);
-              manual.setText("BAJAR MÚSICA");
-              layout.addView(manual);
-              manual.setOnClickListener(v->manualDuck=!manualDuck);
-              label("CROSSFADER MANUAL  A ↔ B");
-              cross=new SeekBar(this);
-              cross.setMax(100);layout.addView(cross);
-              cross.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-                public void onProgressChanged(SeekBar v,int n,boolean fromUser){
-                  if(fromUser)manualCross(n);
-                }
-                public void onStartTrackingTouch(SeekBar v){}
-                public void onStopTrackingTouch(SeekBar v){}
-              });
-              slider("Volumen música",100,gain,n->{gain=n;''')
-
-          change('label("PISADORES SIN BAJAR LA MÚSICA");',
-                 '''label("PISADORES  /  CART WALL").setTextSize(20);
-              label("Toque: emitir · pulsación larga: asignar");
-              LinearLayout padRow=null;''')
-
-          change('Button p=new Button(this);p.setText("PISADOR "+(i+1));\n                layout.addView(p);',
-                 '''if(i%3==0){
-                  padRow=new LinearLayout(this);
-                  padRow.setOrientation(0);layout.addView(padRow);
-                }
-                Button p=new Button(this);
-                padUI[i]=p;
-                p.setText(padName(i));
-                p.setTextSize(11);
-                p.setAllCaps(false);
-                p.setTextColor(0xffffffff);
-                p.setBackgroundTintList(android.content.res.ColorStateList.valueOf(colors[i%4]));
-                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,100,1f);
-                lp.setMargins(3,3,3,3);
-                padRow.addView(p,lp);''')
-
-          change('void drop(MediaPlayer p){if(p!=null)p.release();}',
-                 '''String padName(int n){
-              if(pads[n]==null)return "PAD "+(n+1);
-              String title=name(pads[n]);
-              if(title==null)return "PAD "+(n+1);
-              return title.length()>20?title.substring(0,20):title;
+              h.post(tick);
             }
-            void manualCross(int percent){
-              if(voice!=null||music==null||songs.size()<2)return;
+
+            String name(Uri u){
+              if(u==null)return "Sin archivo";
+              try(Cursor c=ctx.getContentResolver().query(
+                u,new String[]{OpenableColumns.DISPLAY_NAME},
+                null,null,null)){
+                if(c!=null&&c.moveToFirst())return c.getString(0);
+              }catch(Exception e){}
+              return u.getLastPathSegment();
+            }
+
+            void add(Uri u){
+              songs.add(u);
+              titles.add(name(u));
+              message="Canciones cargadas: "+songs.size();
+            }
+
+            String title(){
+              return index>=0&&index<titles.size()?
+                titles.get(index):"Sin canción";
+            }
+
+            int successor(){
+              if(songs.isEmpty())return -1;
+              if(index+1<songs.size())return index+1;
+              return repeat?0:-1;
+            }
+
+            String nextTitle(){
+              int i=successor();
+              return i>=0?titles.get(i):"Sin canción";
+            }
+
+            boolean playing(){
+              try{return music!=null&&music.isPlaying();}
+              catch(Exception e){return false;}
+            }
+
+            int position(){
+              try{return music==null?0:music.getCurrentPosition();}
+              catch(Exception e){return 0;}
+            }
+
+            int duration(){
+              try{return music==null?0:music.getDuration();}
+              catch(Exception e){return 0;}
+            }
+
+            MediaPlayer player(Uri u)throws Exception{
+              MediaPlayer p=new MediaPlayer();
               try{
-                if(percent==0){
-                  drop(next);next=null;manualMix=-1f;
-                  music.setVolume(musicLevel(),musicLevel());
-                  return;
-                }
-                if(next==null){
-                  next=player(songs.get((index+1)%songs.size()));
-                  next.setVolume(0,0);next.start();
-                }
-                manualMix=percent/100f;
-                if(percent==100){promote();return;}
-                music.setVolume((1-manualMix)*musicLevel(),(1-manualMix)*musicLevel());
-                next.setVolume(manualMix*musicLevel(),manualMix*musicLevel());
-              }catch(Exception e){toast(e.toString());}
+                p.setAudioAttributes(
+                  new AudioAttributes.Builder()
+                  .setUsage(AudioAttributes.USAGE_MEDIA)
+                  .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                  .setAllowedCapturePolicy(
+                    AudioAttributes.ALLOW_CAPTURE_BY_ALL)
+                  .build());
+                p.setDataSource(ctx,u);
+                p.prepare();
+                return p;
+              }catch(Exception e){
+                p.release();
+                throw e;
+              }
             }
-            void drop(MediaPlayer p){if(p!=null)p.release();}''')
 
-          change('drop(music);drop(next);music=null;next=null;',
-                 'drop(music);drop(next);music=null;next=null;manualMix=-1f;if(cross!=null)cross.setProgress(0);')
+            void drop(MediaPlayer p){
+              if(p!=null)try{p.release();}catch(Exception e){}
+            }
 
-          change('drop(music);music=next;next=null;',
-                 'drop(music);music=next;next=null;manualMix=-1f;if(cross!=null)cross.setProgress(0);')
+            void volume(MediaPlayer p,float v){
+              if(p!=null)try{
+                p.setVolume(v,v);
+              }catch(Exception e){}
+            }
 
-          change('if(music.isPlaying())music.pause();else music.start();',
-                 '''if(music.isPlaying()){
-                  drop(next);next=null;manualMix=-1f;
+            float musicLevel(){
+              return gain/100f*envelope;
+            }
+
+            boolean locked(){
+              return voice!=null&&voiceMode!=2;
+            }
+
+            void cancelMix(){
+              drop(next);
+              next=null;
+              nextIndex=-1;
+              manualMix=-1f;
+              mixProgress=0f;
+              volume(music,musicLevel());
+            }
+
+            void attach(MediaPlayer p){
+              p.setOnCompletionListener(x->{
+                if(x!=music)return;
+                if(next!=null){
+                  promote();
+                }else if(!locked()&&successor()>=0){
+                  play(successor());
+                }
+              });
+              p.setOnErrorListener((x,w,e)->{
+                if(x==music){
+                  drop(music);
+                  music=null;
+                  cancelMix();
+                  message="Error reproduciendo canción";
+                }
+                return true;
+              });
+            }
+
+            void play(int n){
+              if(locked()||n<0||n>=songs.size())return;
+              cancelMix();
+              drop(music);
+              music=null;
+              index=n;
+              try{
+                music=player(songs.get(n));
+                attach(music);
+                volume(music,musicLevel());
+                music.start();
+                message="Reproduciendo";
+              }catch(Exception e){
+                drop(music);
+                music=null;
+                message="No se pudo abrir canción";
+              }
+            }
+
+            void toggle(){
+              if(locked())return;
+              if(music==null){
+                play(index<0?0:index);
+                return;
+              }
+              try{
+                if(playing()){
+                  cancelMix();
                   music.pause();
-                }else music.start();''')
+                }else{
+                  if(position()>=duration()-100)music.seekTo(0);
+                  music.start();
+                }
+              }catch(Exception e){
+                message=e.toString();
+              }
+            }
 
-          change('music.setVolume(gain/100f,gain/100f)',
-                 'music.setVolume(musicLevel(),musicLevel())')
+            void restart(){
+              if(locked())return;
+              cancelMix();
+              if(music==null){
+                play(index<0?0:index);
+                return;
+              }
+              try{
+                music.seekTo(0);
+                volume(music,musicLevel());
+                music.start();
+              }catch(Exception e){
+                message="No se pudo reiniciar";
+              }
+            }
 
-          change('status.setText(Encoder.state);',
-                 '''status.setText(Encoder.state);
-                status.setTextColor(Encoder.state.startsWith("EN DIRECTO")?0xff46e5a2:0xffffcb68);
-                meter.setProgress(Encoder.outputLevel);
-                boolean detected=SystemClock.elapsedRealtime()<Encoder.externalUntil;
-                boolean lower=manualDuck||(autoDuck&&detected);
-                float target=lower?duckPercent/100f:1f;
-                envelope+=(target-envelope)*(lower?0.65f:0.22f);
-                if(Math.abs(envelope-target)<0.01f)envelope=target;
-                externalInfo.setText("EXTERNO: "+Encoder.detectorState+
-                  " · "+(lower?"MÚSICA ATENUADA":"VOLUMEN NORMAL"));
-                manual.setText(manualDuck?"RESTAURAR MÚSICA":"BAJAR MÚSICA");
-                for(int j=0;j<12;j++){
-                  padUI[j].setBackgroundTintList(android.content.res.ColorStateList.valueOf(
-                    jingles[j]!=null?0xffb88a2c:colors[j%4]));
-                }''')
+            void skip(){
+              if(!locked())play(successor());
+            }
 
-          change('song.setText(name(songs.get(index))+" · "+music.getCurrentPosition()/1000+" s");',
-                 '''int pos=music.getCurrentPosition();
-                    int total=music.getDuration();
-                    song.setText(name(songs.get(index))+"\\n"+time(pos)+" / "+time(total));
-                    progress.setProgress(total>0?(int)(1000L*pos/total):0);
-                    upcoming.setText("SIGUIENTE: "+name(songs.get((index+1)%songs.size())));
-                    if(next==null)music.setVolume(musicLevel(),musicLevel());''')
+            void clear(){
+              if(locked())return;
+              cancelMix();
+              drop(music);
+              music=null;
+              songs.clear();
+              titles.clear();
+              index=-1;
+              message="Lista vacía";
+            }
 
-          change('voice==null&&music.isPlaying()&&songs.size()>1&&fade>0',
-                 '(voice==null||noteMode==2)&&music.isPlaying()&&songs.size()>1&&(fade>0||next!=null)')
-          change('if(next==null&&music.getDuration()',
-                 'if(next==null&&fade>0&&music.getDuration()')
-          change('float f=Math.min(1f,(SystemClock.elapsedRealtime()-fadeStart)/(float)Math.max(100,fade*1000));',
-                 'float f=manualMix>=0?manualMix:Math.min(1f,(SystemClock.elapsedRealtime()-fadeStart)/(float)Math.max(100,fade*1000));')
-          change('music.setVolume((1-f)*gain/100f,(1-f)*gain/100f);',
-                 'music.setVolume((1-f)*musicLevel(),(1-f)*musicLevel());')
-          change('next.setVolume(f*gain/100f,f*gain/100f);',
-                 'next.setVolume(f*musicLevel(),f*musicLevel());')
-          change('if(voice!=null||songs.isEmpty())return;',
-                 'if((voice!=null&&noteMode!=2)||songs.isEmpty())return;')
-          change('if(p!=music||voice!=null)return;',
-                 'if(p!=music||(voice!=null&&noteMode!=2))return;')
+            void beginMix(){
+              int n=successor();
+              if(n<0||n==index||next!=null)return;
+              try{
+                next=player(songs.get(n));
+                nextIndex=n;
+                volume(next,0);
+                next.setOnCompletionListener(x->{
+                  if(x==next)cancelMix();
+                });
+                next.start();
+                manualMix=-1f;
+                fadeStart=SystemClock.elapsedRealtime();
+                fadeLength=Math.max(100,
+                  Math.min(fade*1000,duration()-position()));
+              }catch(Exception e){
+                cancelMix();
+                message="Error de mezcla";
+              }
+            }
 
-          change('pads[selectedPad]=list.get(0);toast("Pisador asignado");',
-                 '''pads[selectedPad]=list.get(0);
-                getSharedPreferences("radio",0).edit().putString("pad"+selectedPad,pads[selectedPad].toString()).apply();
-                padUI[selectedPad].setText(padName(selectedPad));
-                toast("Pisador asignado");''')
+            void promote(){
+              if(next==null)return;
+              drop(music);
+              music=next;
+              index=nextIndex;
+              next=null;
+              nextIndex=-1;
+              manualMix=-1f;
+              mixProgress=0f;
+              attach(music);
+              volume(music,musicLevel());
+            }
 
-          change('s.putExtra("protocol",protocol.getSelectedItemPosition());',
-                 '''s.putExtra("protocol",protocol.getSelectedItemPosition());
-                  s.putExtra("user",user.getText().toString().trim());
-                  s.putExtra("autoDuck",autoDuck);
-                  getSharedPreferences("radio",0).edit()
-                    .putString("host",host.getText().toString().trim())
-                    .putString("port",port.getText().toString())
-                    .putString("mount",mount.getText().toString())
-                    .putString("user",user.getText().toString().trim())
-                    .putInt("protocol",protocol.getSelectedItemPosition()).apply();''')
+            void cross(int n){
+              if(locked()||!playing())return;
+              if(n==0){
+                cancelMix();
+                return;
+              }
+              if(next==null)beginMix();
+              if(next==null)return;
+              manualMix=n/100f;
+              if(n>=100)promote();
+            }
 
-          change('handle(getIntent());\n              h.post(tick);',
-                 '''handle(getIntent());
-              if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=0)
-                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},6);
-              h.post(tick);''')
+            void setPad(int n,Uri u){
+              pads[n]=u;
+              padNames[n]=name(u);
+              prefs.edit().putString("pad"+n,u.toString()).apply();
+              message="Pisador asignado";
+            }
 
-          p.write_text(s)
+            void launchPad(int n){
+              if(padPlayers[n]!=null){
+                drop(padPlayers[n]);
+                padPlayers[n]=null;
+                return;
+              }
+              if(pads[n]==null)return;
+              try{
+                MediaPlayer p=player(pads[n]);
+                padPlayers[n]=p;
+                volume(p,padGain/100f);
+                p.setOnCompletionListener(x->{
+                  if(x==padPlayers[n]){
+                    padPlayers[n]=null;
+                    drop(x);
+                  }
+                });
+                p.setOnErrorListener((x,w,e)->{
+                  if(x==padPlayers[n]){
+                    padPlayers[n]=null;
+                    drop(x);
+                  }
+                  return true;
+                });
+                p.start();
+              }catch(Exception e){
+                drop(padPlayers[n]);
+                padPlayers[n]=null;
+                message="Error de pisador";
+              }
+            }
 
-          p=root/'Encoder.java'
-          s=p.read_text()
+            void note(Uri u,int mode){
+              if(u==null||voice!=null)return;
+              try{
+                voice=player(u);
+                voiceMode=mode;
+                wasPlaying=playing();
+                if(mode!=2){
+                  cancelMix();
+                  if(wasPlaying)music.pause();
+                }
+                voice.setOnCompletionListener(x->finishNote());
+                voice.setOnErrorListener((x,w,e)->{
+                  finishNote();
+                  message="Error de nota de voz";
+                  return true;
+                });
+                voice.start();
+                message="Nota de voz al aire";
+              }catch(Exception e){
+                finishNote();
+                message="No se pudo abrir la nota";
+              }
+            }
 
-          change('static volatile boolean active=false;',
-                 '''static volatile boolean active=false;
-            static volatile int outputLevel=0;
+            void finishNote(){
+              if(voice==null)return;
+              drop(voice);
+              voice=null;
+              try{
+                if(wasPlaying&&music!=null){
+                  if(voiceMode==0)restart();
+                  if(voiceMode==1)music.start();
+                  if(voiceMode==3)skip();
+                }
+              }catch(Exception e){}
+              message="Nota finalizada";
+            }
+
+            boolean external(){
+              return SystemClock.elapsedRealtime()<
+                Encoder.externalUntil;
+            }
+
+            boolean lowered(){
+              return manualDuck||(autoDuck&&external());
+            }
+
+            final Runnable tick=new Runnable(){
+              public void run(){
+                try{
+                  float target=lowered()?duckPercent/100f:1f;
+                  envelope+=(target-envelope)*
+                    (lowered()?0.55f:0.18f);
+
+                  if(Math.abs(envelope-target)<0.01f)
+                    envelope=target;
+
+                  if(next!=null){
+                    float f=manualMix>=0?manualMix:
+                      Math.min(1f,
+                        (SystemClock.elapsedRealtime()-fadeStart)/
+                        (float)fadeLength);
+                    mixProgress=f;
+                    volume(music,(1-f)*musicLevel());
+                    volume(next,f*musicLevel());
+                    if(f>=1)promote();
+                  }else{
+                    volume(music,musicLevel());
+                    if(!locked()&&playing()&&fade>0&&
+                       songs.size()>1&&duration()-position()<=fade*1000)
+                      beginMix();
+                  }
+
+                  for(MediaPlayer p:padPlayers)
+                    volume(p,padGain/100f);
+
+                }catch(Exception e){}
+                h.postDelayed(this,100);
+              }
+            };
+          }
+          EOF
+          cat > app/src/main/java/com/diciembre/pro/Main.java <<'EOF'
+          package com.diciembre.pro;
+
+          import android.app.*;
+          import android.content.*;
+          import android.content.res.ColorStateList;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
+          import android.media.projection.*;
+          import android.net.Uri;
+          import android.os.*;
+          import android.view.*;
+          import android.widget.*;
+          import java.util.*;
+
+          public class Main extends Activity {
+            Studio studio;
+            LinearLayout body,section,config;
+            TextView status,song,nextSong,timing,info,external;
+            TextView noteLabel;
+            ProgressBar progress,meter;
+            EditText host,port,mount,user,pass;
+            Spinner protocol,voiceMode;
+            Button manual,start,playButton;
+            Button[] padUI=new Button[12];
+            SeekBar cross;
+            Uri note;
+            int selectedPad;
+            Intent pending;
+            boolean dragging=false;
+
+            final int BG=0xff101720;
+            final int PANEL=0xff1c2733;
+            final int GOLD=0xffffcb68;
+            final int GREEN=0xff45dca0;
+            final int BLUE=0xff2a5277;
+            final int RED=0xffad293b;
+            final int[] padColors={
+              0xff2a5277,0xff23634e,
+              0xff75414e,0xff624780
+            };
+
+            Handler h=new Handler(Looper.getMainLooper());
+
+            int dp(int n){
+              return (int)(n*getResources()
+                .getDisplayMetrics().density+0.5f);
+            }
+
+            GradientDrawable bg(int color,int radius){
+              GradientDrawable d=new GradientDrawable();
+              d.setColor(color);
+              d.setCornerRadius(dp(radius));
+              return d;
+            }
+
+            TextView text(LinearLayout parent,String s,
+              int size,int color){
+              TextView t=new TextView(this);
+              t.setText(s);
+              t.setTextSize(size);
+              t.setTextColor(color);
+              t.setPadding(0,dp(5),0,dp(5));
+              parent.addView(t);
+              return t;
+            }
+
+            LinearLayout panel(String title){
+              LinearLayout p=new LinearLayout(this);
+              p.setOrientation(1);
+              p.setPadding(dp(14),dp(12),dp(14),dp(12));
+              p.setBackground(bg(PANEL,12));
+              LinearLayout.LayoutParams lp=
+                new LinearLayout.LayoutParams(-1,-2);
+              lp.setMargins(0,dp(6),0,dp(6));
+              body.addView(p,lp);
+              if(!title.isEmpty())text(p,title,13,GOLD);
+              return p;
+            }
+
+            LinearLayout row(LinearLayout p){
+              LinearLayout r=new LinearLayout(this);
+              r.setOrientation(0);
+              p.addView(r,new LinearLayout.LayoutParams(-1,-2));
+              return r;
+            }
+
+            Button button(LinearLayout p,String s,int color,
+              boolean horizontal,Runnable action){
+              Button b=new Button(this);
+              b.setText(s);
+              b.setTextColor(Color.WHITE);
+              b.setTextSize(12);
+              b.setAllCaps(false);
+              b.setMinHeight(dp(42));
+              b.setMinimumHeight(dp(42));
+              b.setBackground(bg(color,8));
+              LinearLayout.LayoutParams lp=
+                horizontal?
+                new LinearLayout.LayoutParams(0,dp(46),1f):
+                new LinearLayout.LayoutParams(-1,dp(46));
+              lp.setMargins(dp(3),dp(3),dp(3),dp(3));
+              p.addView(b,lp);
+              b.setOnClickListener(v->action.run());
+              return b;
+            }
+
+            EditText field(String title,String value){
+              text(config,title,12,0xffaebdca);
+              EditText e=new EditText(this);
+              e.setText(value);
+              e.setTextColor(Color.WHITE);
+              e.setSingleLine(true);
+              e.setTextSize(16);
+              config.addView(e);
+              return e;
+            }
+
+            Spinner spinner(LinearLayout p,String... values){
+              Spinner s=new Spinner(this);
+              s.setAdapter(new ArrayAdapter<String>(this,
+                android.R.layout.simple_spinner_dropdown_item,
+                values));
+              p.addView(s);
+              return s;
+            }
+
+            SeekBar slider(LinearLayout p,String title,int max,
+              int value,java.util.function.IntConsumer action){
+              TextView t=text(p,title+" · "+value,12,Color.WHITE);
+              SeekBar s=new SeekBar(this);
+              s.setMax(max);
+              s.setProgress(value);
+              p.addView(s);
+              s.setOnSeekBarChangeListener(
+                new SeekBar.OnSeekBarChangeListener(){
+                  public void onProgressChanged(
+                    SeekBar v,int n,boolean from){
+                    t.setText(title+" · "+n);
+                    if(from)action.accept(n);
+                  }
+                  public void onStartTrackingTouch(SeekBar v){}
+                  public void onStopTrackingTouch(SeekBar v){}
+                });
+              return s;
+            }
+
+            public void onCreate(Bundle b){
+              super.onCreate(b);
+              studio=Studio.get(this);
+              getWindow().setStatusBarColor(BG);
+              getWindow().setNavigationBarColor(BG);
+              ScrollView scroll=new ScrollView(this);
+              body=new LinearLayout(this);
+              body.setOrientation(1);
+              body.setPadding(dp(12),dp(12),dp(12),dp(18));
+              body.setBackgroundColor(BG);
+              scroll.addView(body);
+              setContentView(scroll);
+
+              text(body,"DICIEMBRE STUDIO",25,GOLD);
+              text(body,"PROFESSIONAL RADIO  /  V0.4",
+                12,0xffafbdcb);
+              text(body,"¡Como aquellos diciembres!",
+                13,Color.WHITE);
+
+              section=panel("ESTADO DE TRANSMISIÓN");
+              status=text(section,"FUERA DEL AIRE",18,GOLD);
+              text(section,"AAC ESTÉREO · 64 kbps · 44.1 kHz",
+                12,0xffaebdca);
+              meter=new ProgressBar(this,null,
+                android.R.attr.progressBarStyleHorizontal);
+              meter.setMax(100);
+              meter.setProgressTintList(
+                ColorStateList.valueOf(GREEN));
+              section.addView(meter,new LinearLayout.LayoutParams(
+                -1,dp(12)));
+
+              LinearLayout r=row(section);
+              start=button(r,"● SALIR AL AIRE",RED,true,
+                ()->broadcast());
+              button(r,"■ DETENER",0xff65434b,true,
+                ()->stopService(new Intent(this,Encoder.class)));
+
+              LinearLayout settings=panel("");
+              config=new LinearLayout(this);
+              config.setOrientation(1);
+              SharedPreferences prefs=
+                getSharedPreferences("server",0);
+              config.setVisibility(prefs.contains("host")?
+                View.GONE:View.VISIBLE);
+              button(settings,"AJUSTES DEL SERVIDOR",BLUE,false,
+                ()->config.setVisibility(
+                  config.getVisibility()==View.VISIBLE?
+                    View.GONE:View.VISIBLE));
+              settings.addView(config);
+
+              host=field("Servidor",prefs.getString("host",""));
+              port=field("Puerto de fuente",
+                prefs.getString("port","9027"));
+              mount=field("Mountpoint",
+                prefs.getString("mount","/stream"));
+              user=field("Usuario Icecast",
+                prefs.getString("user","source"));
+              pass=field("Contraseña","");
+              pass.setInputType(129);
+              pass.setSaveEnabled(false);
+              protocol=spinner(config,"Icecast","Shoutcast clásico");
+              protocol.setSelection(prefs.getInt("protocol",0));
+
+              section=panel("DECK A  /  REPRODUCIENDO");
+              song=text(section,"Sin canción",20,GREEN);
+              timing=text(section,"00:00 / 00:00",13,Color.WHITE);
+              progress=new ProgressBar(this,null,
+                android.R.attr.progressBarStyleHorizontal);
+              progress.setMax(1000);
+              progress.setProgressTintList(
+                ColorStateList.valueOf(GREEN));
+              section.addView(progress,new LinearLayout.LayoutParams(
+                -1,dp(8)));
+
+              r=row(section);
+              button(r,"↺ Reiniciar",BLUE,true,studio::restart);
+              playButton=button(r,"▶ Play",0xff22654f,true,
+                studio::toggle);
+              button(r,"Siguiente ›",BLUE,true,studio::skip);
+
+              section=panel("DECK B  /  SIGUIENTE");
+              nextSong=text(section,"Sin canción",16,Color.WHITE);
+              slider(section,"Crossfade automático (s)",12,
+                studio.fade,n->{
+                  studio.fade=n;
+                  studio.prefs.edit().putInt("fade",n).apply();
+                });
+
+              text(section,"A  ◀ CROSSFADER MANUAL ▶  B",
+                12,GOLD);
+              cross=new SeekBar(this);
+              cross.setMax(100);
+              section.addView(cross);
+              cross.setOnSeekBarChangeListener(
+                new SeekBar.OnSeekBarChangeListener(){
+                  public void onProgressChanged(
+                    SeekBar v,int n,boolean from){
+                    if(from)studio.cross(n);
+                  }
+                  public void onStartTrackingTouch(SeekBar v){
+                    dragging=true;
+                  }
+                  public void onStopTrackingTouch(SeekBar v){
+                    dragging=false;
+                  }
+                });
+
+              section=panel("LISTA MUSICAL");
+              button(section,"+ AGREGAR CANCIONES",BLUE,false,
+                ()->pick(10,true));
+              r=row(section);
+              button(r,"Ver lista",BLUE,true,()->showQueue());
+              button(r,"Vaciar lista",0xff65434b,true,()->{
+                new AlertDialog.Builder(this)
+                  .setMessage("¿Vaciar la lista musical?")
+                  .setPositiveButton("Sí",(d,w)->studio.clear())
+                  .setNegativeButton("No",null).show();
+              });
+              CheckBox repeat=new CheckBox(this);
+              repeat.setText("Repetir lista");
+              repeat.setChecked(studio.repeat);
+              section.addView(repeat);
+              repeat.setOnCheckedChangeListener(
+                (v,c)->studio.repeat=c);
+
+              section=panel("MEZCLADOR DE AUDIO");
+              slider(section,"Volumen música %",100,studio.gain,
+                n->studio.gain=n);
+              slider(section,"Volumen pisadores %",100,
+                studio.padGain,n->studio.padGain=n);
+
+              CheckBox duck=new CheckBox(this);
+              duck.setText("Atenuación automática de audio externo");
+              duck.setChecked(studio.autoDuck);
+              section.addView(duck);
+              duck.setOnCheckedChangeListener((v,c)->{
+                studio.autoDuck=c;
+                studio.prefs.edit().putBoolean("autoDuck",c).apply();
+              });
+              slider(section,"Música durante audio externo %",100,
+                studio.duckPercent,n->{
+                  studio.duckPercent=n;
+                  studio.prefs.edit().putInt("duckPercent",n).apply();
+                });
+              external=text(section,"Detector externo inactivo",
+                12,Color.WHITE);
+              manual=button(section,"BAJAR MÚSICA",BLUE,false,
+                ()->studio.manualDuck=!studio.manualDuck);
+
+              section=panel("CART WALL  /  PISADORES");
+              text(section,"Toque: emitir · Mantener: asignar",
+                12,0xffaebdca);
+              for(int i=0;i<12;i++){
+                if(i%3==0)r=row(section);
+                final int n=i;
+                padUI[i]=button(r,studio.padNames[i],
+                  padColors[i%4],true,()->{
+                    if(studio.pads[n]==null){
+                      selectedPad=n;
+                      pick(11,false);
+                    }else studio.launchPad(n);
+                  });
+                padUI[i].setMaxLines(2);
+                padUI[i].setOnLongClickListener(v->{
+                  selectedPad=n;
+                  pick(11,false);
+                  return true;
+                });
+              }
+
+              section=panel("WHATSAPP  /  NOTAS DE VOZ");
+              noteLabel=text(section,"Sin nota recibida",
+                13,Color.WHITE);
+              voiceMode=spinner(section,
+                "Reiniciar canción al terminar",
+                "Continuar desde donde quedó",
+                "Mantener música de fondo",
+                "Pasar a siguiente canción");
+
+              button(section,"Seleccionar audio",BLUE,false,
+                ()->pick(12,false));
+              r=row(section);
+              button(r,"▶ Emitir nota",0xff22654f,true,()->{
+                if(note!=null)
+                  studio.note(note,voiceMode.getSelectedItemPosition());
+              });
+              button(r,"■ Terminar",RED,true,studio::finishNote);
+              text(section,
+                "Comparte una nota desde WhatsApp con Diciembre Studio PRO.",
+                12,0xffaebdca);
+
+              info=text(body,"Estudio listo",12,GOLD);
+              handleShare(getIntent());
+
+              if(Build.VERSION.SDK_INT>=33&&
+                checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=0)
+                requestPermissions(new String[]{
+                  "android.permission.POST_NOTIFICATIONS"},6);
+            }
+
+            void showQueue(){
+              String[] a=studio.titles.toArray(new String[0]);
+              new AlertDialog.Builder(this)
+                .setTitle("Lista musical")
+                .setItems(a,(d,n)->studio.play(n))
+                .setPositiveButton("Cerrar",null).show();
+            }
+
+            String time(int ms){
+              int n=ms/1000;
+              return String.format(Locale.US,
+                "%02d:%02d",n/60,n%60);
+            }
+
+            final Runnable refresh=new Runnable(){
+              public void run(){
+                status.setText(Encoder.state);
+                status.setTextColor(
+                  Encoder.state.startsWith("EN DIRECTO")?
+                    GREEN:GOLD);
+                start.setEnabled(!Encoder.active&&pending==null);
+                meter.setProgress(Encoder.level);
+                song.setText(studio.title());
+                nextSong.setText(studio.nextTitle());
+                int pos=studio.position();
+                int total=studio.duration();
+                timing.setText(time(pos)+" / "+time(total));
+                progress.setProgress(total>0?
+                  (int)(1000L*pos/total):0);
+                playButton.setText(studio.playing()?
+                  "Ⅱ Pausa":"▶ Play");
+                if(!dragging)
+                  cross.setProgress((int)(studio.mixProgress*100));
+
+                external.setText("Detector: "+Encoder.detectorState+
+                  "\n"+(studio.lowered()?
+                    "Música atenuada":"Volumen normal"));
+                manual.setText(studio.manualDuck?
+                  "RESTAURAR MÚSICA":"BAJAR MÚSICA");
+                for(int i=0;i<12;i++){
+                  padUI[i].setBackground(bg(
+                    studio.padPlayers[i]!=null?
+                      0xffb58c32:padColors[i%4],8));
+                }
+                info.setText(studio.message);
+                h.postDelayed(this,250);
+              }
+            };
+
+            protected void onStart(){
+              super.onStart();
+              h.post(refresh);
+            }
+
+            protected void onStop(){
+              h.removeCallbacks(refresh);
+              super.onStop();
+            }
+
+            void pick(int request,boolean multiple){
+              Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .setType("audio/*")
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple);
+              startActivityForResult(i,request);
+            }
+
+            void handleShare(Intent i){
+              if(i!=null&&Intent.ACTION_SEND.equals(i.getAction())){
+                note=(Uri)i.getParcelableExtra(Intent.EXTRA_STREAM);
+                if(note!=null)
+                  noteLabel.setText(studio.name(note));
+              }
+            }
+
+            protected void onNewIntent(Intent i){
+              super.onNewIntent(i);
+              setIntent(i);
+              handleShare(i);
+            }
+
+            void toast(String s){
+              Toast.makeText(this,s,Toast.LENGTH_LONG).show();
+            }
+
+            void broadcast(){
+              if(Encoder.active||pending!=null)return;
+              try{
+                String server=host.getText().toString().trim();
+                String password=pass.getText().toString();
+                int p=Integer.parseInt(port.getText().toString());
+                String m=mount.getText().toString().trim();
+                String u=user.getText().toString().trim();
+
+                if(!server.matches("[A-Za-z0-9.-]+")||
+                  p<1||p>65535||password.isEmpty()||
+                  password.contains("\r")||password.contains("\n"))
+                  throw new Exception("Revisa servidor, puerto y contraseña");
+
+                if(protocol.getSelectedItemPosition()==0&&
+                  (!m.matches("/[^\\s]*")||u.isEmpty()||u.contains(":")))
+                  throw new Exception("Revisa usuario y mountpoint");
+
+                pending=new Intent(this,Encoder.class)
+                  .putExtra("host",server)
+                  .putExtra("port",p)
+                  .putExtra("password",password)
+                  .putExtra("mount",m)
+                  .putExtra("user",u)
+                  .putExtra("protocol",protocol.getSelectedItemPosition())
+                  .putExtra("autoDuck",studio.autoDuck);
+
+                getSharedPreferences("server",0).edit()
+                  .putString("host",server)
+                  .putString("port",String.valueOf(p))
+                  .putString("mount",m)
+                  .putString("user",u)
+                  .putInt("protocol",protocol.getSelectedItemPosition())
+                  .apply();
+
+                if(checkSelfPermission(
+                  "android.permission.RECORD_AUDIO")!=0){
+                  requestPermissions(new String[]{
+                    "android.permission.RECORD_AUDIO"},5);
+                }else askCapture();
+
+              }catch(Exception e){
+                pending=null;
+                toast(e.getMessage());
+              }
+            }
+
+            void askCapture(){
+              MediaProjectionManager m=
+                getSystemService(MediaProjectionManager.class);
+              Intent i;
+              if(Build.VERSION.SDK_INT>=34){
+                i=m.createScreenCaptureIntent(
+                  MediaProjectionConfig.createConfigForDefaultDisplay());
+              }else i=m.createScreenCaptureIntent();
+              startActivityForResult(i,20);
+            }
+
+            public void onRequestPermissionsResult(
+              int r,String[] p,int[] g){
+              super.onRequestPermissionsResult(r,p,g);
+              if(r==5){
+                if(g.length>0&&g[0]==0&&pending!=null)
+                  askCapture();
+                else pending=null;
+              }
+            }
+
+            protected void onActivityResult(int r,int c,Intent d){
+              super.onActivityResult(r,c,d);
+
+              if(r==20){
+                if(c==RESULT_OK&&d!=null&&pending!=null){
+                  pending.putExtra("capture",d);
+                  pending.putExtra("code",c);
+                  startForegroundService(pending);
+                  pass.setText("");
+                }
+                pending=null;
+                return;
+              }
+
+              if(c!=RESULT_OK||d==null)return;
+              ArrayList<Uri> list=new ArrayList<>();
+              if(d.getClipData()!=null){
+                for(int i=0;i<d.getClipData().getItemCount();i++)
+                  list.add(d.getClipData().getItemAt(i).getUri());
+              }else if(d.getData()!=null)list.add(d.getData());
+
+              for(Uri u:list){
+                try{
+                  getContentResolver().takePersistableUriPermission(u,1);
+                }catch(Exception e){}
+              }
+
+              if(list.isEmpty())return;
+
+              if(r==10){
+                for(Uri u:list)studio.add(u);
+              }else if(r==11){
+                studio.setPad(selectedPad,list.get(0));
+                padUI[selectedPad].setText(studio.padNames[selectedPad]);
+              }else if(r==12){
+                note=list.get(0);
+                noteLabel.setText(studio.name(note));
+              }
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/diciembre/pro/Encoder.java <<'EOF'
+          package com.diciembre.pro;
+
+          import android.app.*;
+          import android.content.*;
+          import android.media.*;
+          import android.media.projection.*;
+          import android.os.*;
+          import java.net.*;
+          import java.io.*;
+          import java.nio.*;
+
+          public class Encoder extends Service {
+            static volatile boolean active=false;
+            static volatile String state="FUERA DEL AIRE";
+            static volatile int level=0;
             static volatile long externalUntil=0;
             static volatile String detectorState="Inactivo";
-            void startDetector(){
-              new Thread(()->{
-                AudioRecord detector=null;
-                try{
-                  AudioPlaybackCaptureConfiguration external=
-                    new AudioPlaybackCaptureConfiguration.Builder(projection)
-                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                    .excludeUid(android.os.Process.myUid()).build();
-                  AudioFormat format=new AudioFormat.Builder()
-                    .setSampleRate(44100)
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build();
-                  detector=new AudioRecord.Builder()
-                    .setAudioFormat(format)
-                    .setBufferSizeInBytes(32768)
-                    .setAudioPlaybackCaptureConfig(external).build();
-                  detector.startRecording();
-                  detectorState="Activado";
-                  short[] samples=new short[2048];
-                  while(!stop){
-                    int count=detector.read(samples,0,samples.length);
-                    if(count<0)throw new IOException("Detector no disponible");
-                    if(count==0)continue;
-                    double energy=0;
-                    for(int j=0;j<count;j++)energy+=(double)samples[j]*samples[j];
-                    double rms=Math.sqrt(energy/count);
-                    if(rms>400){
-                      externalUntil=SystemClock.elapsedRealtime()+800;
-                    }
-                  }
-                }catch(Exception e){
-                  detectorState="Usar control manual";
-                }finally{
-                  if(detector!=null){
-                    try{detector.stop();}catch(Exception e){}
-                    detector.release();
-                  }
-                  externalUntil=0;
-                }
-              },"ExternalAudioDetector").start();
-            }''')
 
-          change('if(active)return START_NOT_STICKY;',
-                 '''if(i!=null&&"DUCK".equals(i.getAction())){
-                if(active)Main.manualDuck=!Main.manualDuck;
+            volatile boolean stop=false;
+            volatile Socket socket;
+            MediaProjection projection;
+            Thread detectorThread;
+
+            final Handler main=new Handler(Looper.getMainLooper());
+
+            final MediaProjection.Callback callback=
+              new MediaProjection.Callback(){
+                public void onStop(){halt();}
+              };
+
+            public IBinder onBind(Intent i){return null;}
+
+            public int onStartCommand(Intent i,int f,int id){
+              if(i==null){
+                stopSelf();
                 return START_NOT_STICKY;
               }
-              if(active)return START_NOT_STICKY;''')
 
-          change('startForeground(1,new Notification.Builder(this,"radio")',
-                 '''PendingIntent duckAction=PendingIntent.getService(this,1,
-                new Intent(this,Encoder.class).setAction("DUCK"),
+              if("DUCK".equals(i.getAction())){
+                if(active){
+                  Studio s=Studio.get(this);
+                  s.manualDuck=!s.manualDuck;
+                }else stopSelf();
+                return START_NOT_STICKY;
+              }
+
+              if(active)return START_NOT_STICKY;
+
+              active=true;
+              state="Conectando...";
+              stop=false;
+
+              NotificationManager nm=
+                getSystemService(NotificationManager.class);
+
+              nm.createNotificationChannel(new NotificationChannel(
+                "radio","Diciembre Radio Studio",
+                NotificationManager.IMPORTANCE_LOW));
+
+              PendingIntent open=PendingIntent.getActivity(
+                this,0,new Intent(this,Main.class),
                 PendingIntent.FLAG_IMMUTABLE);
+
+              PendingIntent duck=PendingIntent.getService(
+                this,1,new Intent(this,Encoder.class).setAction("DUCK"),
+                PendingIntent.FLAG_IMMUTABLE);
+
               startForeground(1,new Notification.Builder(this,"radio")
-                .addAction(android.R.drawable.ic_media_pause,"Bajar / restaurar música",duckAction)''')
+                .setContentTitle("Diciembre Studio PRO")
+                .setContentText("Captura de audio · AAC 64 kbps")
+                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentIntent(open)
+                .setOngoing(true)
+                .addAction(android.R.drawable.ic_media_pause,
+                  "Bajar / restaurar música",duck)
+                .build());
 
-          change('("source:"+password)',
-                 '(i.getStringExtra("user")+":"+password)')
+              try{
+                projection=getSystemService(MediaProjectionManager.class)
+                  .getMediaProjection(i.getIntExtra("code",0),
+                    (Intent)i.getParcelableExtra("capture"));
 
-          change('rec.startRecording();',
-                 '''rec.startRecording();
+                if(projection==null)
+                  throw new Exception("Captura no autorizada");
+
+                projection.registerCallback(callback,main);
+                new Thread(()->stream(i),"RadioEncoder").start();
+
+              }catch(Exception e){
+                state="Error: "+e.getMessage();
+                active=false;
+                stopSelf();
+              }
+              return START_NOT_STICKY;
+            }
+
+            AudioRecord capture(boolean external)throws Exception{
+              AudioPlaybackCaptureConfiguration.Builder c=
+                new AudioPlaybackCaptureConfiguration.Builder(projection)
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN);
+
+              if(external)c.excludeUid(android.os.Process.myUid());
+
+              AudioFormat format=new AudioFormat.Builder()
+                .setSampleRate(44100)
+                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .build();
+
+              int min=AudioRecord.getMinBufferSize(44100,
+                AudioFormat.CHANNEL_IN_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT);
+
+              if(min<=0)throw new Exception("Formato de audio no disponible");
+
+              AudioRecord rec=new AudioRecord.Builder()
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(Math.max(32768,min*2))
+                .setAudioPlaybackCaptureConfig(c.build())
+                .build();
+
+              if(rec.getState()!=AudioRecord.STATE_INITIALIZED){
+                rec.release();
+                throw new Exception("No se pudo iniciar captura");
+              }
+              return rec;
+            }
+
+            void startDetector(){
+              detectorThread=new Thread(()->{
+                AudioRecord rec=null;
+                try{
+                  rec=capture(true);
+                  rec.startRecording();
+
+                  if(rec.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING)
+                    throw new Exception("Detector no disponible");
+
+                  detectorState="Activado";
+                  short[] pcm=new short[2048];
+
+                  while(!stop){
+                    int n=rec.read(pcm,0,pcm.length);
+                    if(n<0)throw new Exception("Captura externa no disponible");
+                    if(n==0)continue;
+
+                    double energy=0;
+                    for(int j=0;j<n;j++)
+                      energy+=(double)pcm[j]*pcm[j];
+
+                    double rms=Math.sqrt(energy/n);
+                    if(rms>400)
+                      externalUntil=SystemClock.elapsedRealtime()+900;
+                  }
+
+                }catch(Exception e){
+                  if(!stop)detectorState="Usar control manual";
+                }finally{
+                  externalUntil=0;
+                  if(rec!=null){
+                    try{rec.stop();}catch(Exception e){}
+                    rec.release();
+                  }
+                }
+              },"ExternalDetector");
+
+              detectorThread.start();
+            }
+
+            String line(InputStream in)throws IOException{
+              ByteArrayOutputStream b=new ByteArrayOutputStream();
+              for(int j=0;j<8192;j++){
+                int c=in.read();
+                if(c<0)throw new EOFException("Servidor cerró conexión");
+                if(c==10)return b.toString("UTF-8").trim();
+                b.write(c);
+              }
+              throw new IOException("Respuesta demasiado larga");
+            }
+
+            void send(OutputStream out,String s)throws IOException{
+              out.write(s.getBytes("UTF-8"));
+              out.flush();
+            }
+
+            void halt(){
+              stop=true;
+              try{
+                if(socket!=null)socket.close();
+              }catch(Exception e){}
+            }
+
+            void stream(Intent i){
+              AudioRecord rec=null;
+              MediaCodec codec=null;
+              String end="FUERA DEL AIRE";
+
+              try{
+                rec=capture(false);
+
+                MediaFormat m=MediaFormat.createAudioFormat(
+                  MediaFormat.MIMETYPE_AUDIO_AAC,44100,2);
+                m.setInteger(MediaFormat.KEY_AAC_PROFILE,
+                  MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+                m.setInteger(MediaFormat.KEY_BIT_RATE,64000);
+                m.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,16384);
+
+                codec=MediaCodec.createEncoderByType(
+                  MediaFormat.MIMETYPE_AUDIO_AAC);
+                codec.configure(m,null,null,
+                  MediaCodec.CONFIGURE_FLAG_ENCODE);
+                codec.start();
+
+                String host=i.getStringExtra("host");
+                int port=i.getIntExtra("port",9027);
+                String password=i.getStringExtra("password");
+
+                socket=new Socket();
+                if(stop)return;
+                socket.connect(new InetSocketAddress(host,port),8000);
+                socket.setSoTimeout(8000);
+
+                OutputStream out=socket.getOutputStream();
+                InputStream in=socket.getInputStream();
+
+                if(i.getIntExtra("protocol",0)==1){
+                  send(out,password+"\r\n");
+                  if(!line(in).startsWith("OK2"))
+                    throw new IOException("Shoutcast rechazó la conexión");
+
+                  send(out,"icy-name:Diciembre Stereo\r\n"+
+                    "icy-br:64\r\nicy-pub:0\r\n"+
+                    "content-type:audio/aac\r\n\r\n");
+
+                }else{
+                  String auth=android.util.Base64.encodeToString(
+                    (i.getStringExtra("user")+":"+password)
+                    .getBytes("UTF-8"),2);
+
+                  String request="PUT "+
+                    i.getStringExtra("mount")+" HTTP/1.1\r\n"+
+                    "Host: "+host+":"+port+"\r\n"+
+                    "Authorization: Basic "+auth+"\r\n"+
+                    "Content-Type: audio/aac\r\n"+
+                    "Ice-Name: Diciembre Stereo\r\n"+
+                    "Ice-Bitrate: 64\r\n"+
+                    "Expect: 100-continue\r\n\r\n";
+
+                  send(out,request);
+                  String reply=line(in);
+
+                  if(!reply.matches("HTTP/[^ ]+ (100|200)( .*)?"))
+                    throw new IOException(reply);
+
+                  int headers=0;
+                  while(!line(in).isEmpty()){
+                    if(++headers>100)
+                      throw new IOException("Respuesta inválida");
+                  }
+                }
+
+                i.removeExtra("password");
+                if(stop)return;
+
+                rec.startRecording();
+
+                if(rec.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING)
+                  throw new IOException("No se inició el audio");
+
+                state="EN DIRECTO · AAC 64 kbps";
                 detectorState="Desactivado";
-                if(i.getBooleanExtra("autoDuck",true))startDetector();''')
 
-          change('b.put(pcm,0,size);',
-                 '''int peak=0;
+                if(i.getBooleanExtra("autoDuck",true))
+                  startDetector();
+
+                byte[] pcm=new byte[4096];
+                long frames=0;
+                MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
+
+                while(!stop){
+                  int n=codec.dequeueInputBuffer(10000);
+
+                  if(n>=0){
+                    ByteBuffer b=codec.getInputBuffer(n);
+                    b.clear();
+
+                    int size=rec.read(pcm,0,
+                      Math.min(b.remaining(),pcm.length)/4*4);
+
+                    if(size<0)throw new IOException("Error de captura");
+                    if(size%4!=0)throw new IOException("Audio desalineado");
+
+                    int peak=0;
                     for(int j=0;j+1<size;j+=2){
                       int v=(short)((pcm[j]&255)|(pcm[j+1]<<8));
                       peak=Math.max(peak,Math.abs(v));
                     }
-                    outputLevel=Math.min(100,peak*100/32768);
-                    b.put(pcm,0,size);''')
+                    level=Math.min(100,peak*100/32768);
 
-          change('state=end;active=false;stopSelf();',
-                 '''outputLevel=0;externalUntil=0;
-                Main.manualDuck=false;
-                state=end;active=false;stopSelf();''')
+                    b.put(pcm,0,size);
+                    codec.queueInputBuffer(n,0,size,
+                      frames*1000000L/44100,0);
+                    frames+=size/4;
+                  }
 
-          p.write_text(s)
+                  int x;
+                  while((x=codec.dequeueOutputBuffer(info,0))>=0){
+                    try{
+                      if(info.size>0&&
+                        (info.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0){
 
-          p=Path('app/build.gradle')
-          s=p.read_text().replace(
-            "applicationId 'com.diciembre.studio'",
-            "applicationId 'com.diciembre.studio.pro'"
-          ).replace("versionCode 1","versionCode 4").replace(
-            "versionName '0.3'","versionName '0.4'"
-          )
-          p.write_text(s)
+                        ByteBuffer b=codec.getOutputBuffer(x);
+                        b.position(info.offset);
+                        b.limit(info.offset+info.size);
 
-          p=Path('app/src/main/AndroidManifest.xml')
-          s=p.read_text().replace(
-            '<uses-permission android:name="android.permission.INTERNET"/>',
-            '<uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>'
-          ).replace(
-            'android:label="Diciembre Studio"',
-            'android:label="Diciembre Studio PRO"'
-          )
-          p.write_text(s)
-          PY
+                        byte[] data=new byte[info.size];
+                        b.get(data);
+
+                        int l=data.length+7;
+                        if(l>8191)throw new IOException("Trama AAC larga");
+
+                        byte[] adts={
+                          (byte)255,(byte)241,0x50,
+                          (byte)(0x80|(l>>11)),
+                          (byte)(l>>3),
+                          (byte)(((l&7)<<5)|31),
+                          (byte)252
+                        };
+
+                        out.write(adts);
+                        out.write(data);
+                        out.flush();
+                      }
+                    }finally{
+                      codec.releaseOutputBuffer(x,false);
+                    }
+                  }
+                }
+
+              }catch(Exception e){
+                if(!stop)end="Error: "+e.getMessage();
+
+              }finally{
+                halt();
+
+                if(rec!=null){
+                  try{rec.stop();}catch(Exception e){}
+                  rec.release();
+                }
+                if(codec!=null){
+                  try{codec.stop();}catch(Exception e){}
+                  codec.release();
+                }
+
+                String result=end;
+
+                main.post(()->{
+                  if(projection!=null){
+                    try{
+                      projection.unregisterCallback(callback);
+                      projection.stop();
+                    }catch(Exception e){}
+                    projection=null;
+                  }
+                  level=0;
+                  externalUntil=0;
+                  detectorState="Inactivo";
+                  Studio.get(this).manualDuck=false;
+                  state=result;
+                  active=false;
+                  stopSelf();
+                });
+              }
+            }
+
+            public void onDestroy(){
+              halt();
+              if(projection!=null){
+                try{
+                  projection.unregisterCallback(callback);
+                  projection.stop();
+                }catch(Exception e){}
+                projection=null;
+              }
+              super.onDestroy();
+            }
+          }
+          EOF
       - name: Compilar PRO
         run: gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: Diciembre-Studio-PRO-04
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

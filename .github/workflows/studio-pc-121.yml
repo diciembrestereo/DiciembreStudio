@@ -1,1 +1,513 @@
+name: Diciembre Studio PRO PC 1.2.1
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-121.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar version funcional 1.2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          function Invoke-Step($file,$start,$end) {
+            $lines = Get-Content $file -Encoding UTF8
+
+            $a = 0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $start
+              } | Select-Object -First 1
+
+            $b = 0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $end
+              } | Select-Object -First 1
+
+            if ($null -eq $a -or $null -eq $b) {
+              throw "Paso no encontrado: $start"
+            }
+
+            $script = (
+              $lines[($a+3)..($b-1)] |
+              ForEach-Object {
+                $_ -replace '^ {10}', ''
+              }
+            ) -join "`n"
+
+            & ([scriptblock]::Create($script))
+          }
+
+          $file = ".github/workflows/studio-pc-12.yml"
+
+          Invoke-Step $file `
+            "- name: Recuperar codigo original" `
+            "- name: Preparar Studio PC 1.2"
+
+          Invoke-Step $file `
+            "- name: Preparar Studio PC 1.2" `
+            "- name: Compilar Windows"
+
+      - name: Corregir WhatsApp y carpetas
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import json
+
+          p=Path("pc/Program.cs")
+          s=p.read_text(encoding="utf-8-sig")
+
+          def patch(old,new):
+              global s
+
+              if old not in s:
+                  raise RuntimeError("No encontrado: "+old)
+
+              s=s.replace(old,new,1)
+
+          def cut(start,end,new):
+              global s
+
+              a=s.index(start)
+              b=s.index(end,a)
+
+              s=s[:a]+new+s[b:]
+
+          # VERSION
+
+          patch(
+              "DICIEMBRE STUDIO PRO PC 1.2",
+              "DICIEMBRE STUDIO PRO PC 1.2.1"
+          )
+
+          # CONTROL DE AUDIO WHATSAPP
+
+          patch(
+              "bool waPlaying;",
+              """bool waPlaying;
+
+              CoreWebView2 waCore;
+
+              bool waPollBusy=false;
+              bool waManualOverride=false;
+
+              DateTime waPollAt=DateTime.MinValue;"""
+          )
+
+          # DETECTOR DE REPRODUCCION
+
+          js=r"""
+          (()=>{
+            if(window.__dsMediaState)return;
+
+            const media=new Set();
+            const known=new WeakSet();
+
+            let seen=false;
+
+            function remember(el){
+
+              if(!(el instanceof HTMLMediaElement))
+                return;
+
+              if(known.has(el))return;
+
+              known.add(el);
+
+              el.addEventListener('play',()=>{
+                media.add(el);
+              });
+
+              el.addEventListener('playing',()=>{
+                seen=true;
+                media.add(el);
+              });
+
+              el.addEventListener('pause',()=>{
+                media.delete(el);
+              });
+
+              el.addEventListener('ended',()=>{
+                media.delete(el);
+              });
+
+              el.addEventListener('error',()=>{
+                media.delete(el);
+              });
+            }
+
+            const originalPlay=
+              HTMLMediaElement.prototype.play;
+
+            HTMLMediaElement.prototype.play=function(){
+
+              remember(this);
+
+              media.add(this);
+
+              return originalPlay.apply(this,arguments);
+            };
+
+            document.addEventListener('playing',e=>{
+              const el=e.target;
+
+              if(el instanceof HTMLMediaElement){
+
+                remember(el);
+
+                seen=true;
+
+                media.add(el);
+              }
+            },true);
+
+            window.__dsMediaState=function(){
+
+              document.querySelectorAll('audio,video')
+                .forEach(el=>{
+
+                  remember(el);
+
+                  if(!el.paused&&!el.ended)
+                    media.add(el);
+                });
+
+              let active=false;
+
+              for(const el of media){
+
+                if(el.paused||el.ended){
+
+                  media.delete(el);
+
+                  continue;
+                }
+
+                if(!el.muted&&el.volume>0){
+
+                  active=true;
+
+                  seen=true;
+                }
+              }
+
+              if(active)return 1;
+
+              return seen?0:-1;
+            };
+          })();
+          """
+
+          a=s.index(
+              "core.IsDocumentPlayingAudioChanged+="
+          )
+
+          b=s.index(
+              "core.NavigationStarting",a
+          )
+
+          s=s[:a]+(
+              "waCore=core;\n"
+              "await core.AddScriptToExecuteOnDocumentCreatedAsync("
+              +json.dumps(js)+");\n"
+          )+s[b:]
+
+          # RESTAURACION AUTOMATICA DE VOLUMEN
+
+          cut(
+              "void SetWhatsAppAudio(bool active)",
+              "void Play()",
+              """void SetWhatsAppAudio(bool active)
+              {
+                  if(active==waPlaying)return;
+
+                  bool wasPlaying=waPlaying;
+
+                  waPlaying=active;
+
+                  if(active)
+                  {
+                      waManualOverride=false;
+
+                      waHold=DateTime.UtcNow;
+                  }
+                  else
+                  {
+                      waHold=DateTime.UtcNow
+                          .AddMilliseconds(850);
+
+                      if(wasPlaying&&config.AutoDuck)
+                          duck=false;
+                  }
+              }
+
+              async void PollWhatsApp()
+              {
+                  if(closing||waPollBusy||
+                      DateTime.UtcNow<waPollAt)
+                      return;
+
+                  if(waCore==null)return;
+
+                  waPollAt=DateTime.UtcNow
+                      .AddMilliseconds(250);
+
+                  waPollBusy=true;
+
+                  var core=waCore;
+
+                  try
+                  {
+                      bool active=false;
+
+                      if(!core.IsMuted)
+                      {
+                          string result=await core
+                              .ExecuteScriptAsync(
+                                "typeof window.__dsMediaState === 'function' ? window.__dsMediaState() : -1"
+                              )
+                              .WaitAsync(
+                                  TimeSpan.FromSeconds(2));
+
+                          active=result=="1"||
+                              (result!="0"&&
+                               core.IsDocumentPlayingAudio);
+                      }
+
+                      if(!closing)
+                          SetWhatsAppAudio(active);
+                  }
+                  catch
+                  {
+                      if(!closing)
+                      {
+                          try
+                          {
+                              SetWhatsAppAudio(
+                                  core.IsDocumentPlayingAudio&&
+                                  !core.IsMuted);
+                          }
+                          catch
+                          {
+                              SetWhatsAppAudio(false);
+                          }
+                      }
+                  }
+                  finally
+                  {
+                      waPollBusy=false;
+                  }
+              }
+
+              void RestoreMusic()
+              {
+                  duck=false;
+
+                  waManualOverride=WhatsAppAudio();
+
+                  notice="Volumen musical restaurado";
+              }
+
+              """
+          )
+
+          # RESPETAR BOTON SUBIR MUSICA
+
+          s=s.replace(
+              "config.AutoDuck&&WhatsAppAudio()",
+              "config.AutoDuck&&WhatsAppAudio()&&!waManualOverride"
+          )
+
+          patch(
+              "()=>duck=false",
+              "RestoreMusic"
+          )
+
+          patch(
+              "config.AutoDuck=autoVoice.Checked;",
+              """config.AutoDuck=autoVoice.Checked;
+                      waManualOverride=false;"""
+          )
+
+          patch(
+              "Schedule();",
+              """PollWhatsApp();
+
+                  Schedule();"""
+          )
+
+          patch(
+              "duck=false;\n                  StartSong(currentSong);",
+              "RestoreMusic();\n                  StartSong(currentSong);"
+          ) if "duck=false;\n                  StartSong(currentSong);" in s else None
+
+          # NAVEGACION LIBRE ENTRE CARPETAS
+
+          cut(
+              "void FolderUp()",
+              "void OpenFolderItem()",
+              """void FolderUp()
+              {
+                  if(string.IsNullOrEmpty(folderPath))
+                  {
+                      ChooseFolderRoot();
+                      return;
+                  }
+
+                  try
+                  {
+                      string previous=Path.GetFullPath(
+                          folderPath);
+
+                      var parent=Directory.GetParent(
+                          previous);
+
+                      if(parent==null)
+                      {
+                          notice="Estas en la raiz del disco";
+                          return;
+                      }
+
+                      string target=parent.FullName;
+
+                      LoadFolder(target);
+
+                      if(!string.Equals(
+                          folderPath,target,
+                          StringComparison.OrdinalIgnoreCase))
+                          return;
+
+                      string root=string.IsNullOrEmpty(folderRoot)
+                          ?previous
+                          :Path.GetFullPath(folderRoot);
+
+                      string rootPrefix=
+                          Path.TrimEndingDirectorySeparator(root)+
+                          Path.DirectorySeparatorChar;
+
+                      bool inside=
+                          string.Equals(
+                              Path.TrimEndingDirectorySeparator(target),
+                              Path.TrimEndingDirectorySeparator(root),
+                              StringComparison.OrdinalIgnoreCase)
+                          ||
+                          target.StartsWith(
+                              rootPrefix,
+                              StringComparison.OrdinalIgnoreCase);
+
+                      if(!inside)
+                          folderRoot=target;
+
+                      Save();
+
+                      notice="Carpeta: "+target;
+                  }
+                  catch(Exception e)
+                  {
+                      notice="No se pudo subir: "+e.Message;
+                  }
+              }
+
+              """
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          p=Path("pc/DiciembreStudio.csproj")
+
+          s=p.read_text(encoding="utf-8-sig")
+
+          s=s.replace(
+              "<Version>1.2.0</Version>",
+              "<Version>1.2.1</Version>"
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          print("Correcciones 1.2.1 aplicadas")
+          '@ | Set-Content patch_pc121.py -Encoding UTF8
+
+          python patch_pc121.py
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Compilar Studio PC 1.2.1
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o "$PWD/publish"
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Crear instalador
+        shell: pwsh
+        run: |
+          $lines = Get-Content `
+            ".github/workflows/studio-pc-11.yml" `
+            -Encoding UTF8
+
+          $a = 0..($lines.Length-1) |
+            Where-Object {
+              $lines[$_].Trim() -eq `
+                "- name: Crear instalador PC 1.1"
+            } | Select-Object -First 1
+
+          $b = 0..($lines.Length-1) |
+            Where-Object {
+              $lines[$_].Trim() -eq `
+                "- name: Subir instalador PC 1.1"
+            } | Select-Object -First 1
+
+          if ($null -eq $a -or $null -eq $b) {
+            throw "Instalador no encontrado"
+          }
+
+          $script = (
+            $lines[($a+3)..($b-1)] |
+            ForEach-Object {
+              $_ -replace '^ {10}', ''
+            }
+          ) -join "`n"
+
+          $script=$script.Replace("1.1","1.2.1")
+
+          & ([scriptblock]::Create($script))
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.2.1
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.2.1
+          path: publish/
+          if-no-files-found: error
 

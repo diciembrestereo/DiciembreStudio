@@ -1,1 +1,431 @@
+name: Diciembre Studio PRO 0.9.1
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-091.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Preparar Studio 0.9.1
+        run: |
+          python3 - <<'PY'
+          import textwrap, subprocess
+          from pathlib import Path
+
+          lines=Path('.github/workflows/studio-09.yml').read_text().splitlines()
+          a=next(i for i,l in enumerate(lines) if l.strip()=='- name: Preparar Studio 0.9')
+          b=next(i for i,l in enumerate(lines) if l.strip()=='- name: Compilar Studio 0.9')
+          subprocess.run(['bash','-e'],input=textwrap.dedent('\n'.join(lines[a+2:b]))+'\n',text=True,check=True)
+
+          root=Path('app/src/main/java/com/diciembre/pro')
+
+          def patch(s,old,new):
+              if old not in s:
+                  raise RuntimeError('No encontrado: '+old)
+              return s.replace(old,new,1)
+
+          p=root/'Studio.java'
+          s=p.read_text()
+
+          s=patch(s,
+              '!automation.pending&&playing()',
+              '!automation.hasPending()&&playing()')
+
+          p.write_text(s)
+
+          p=root/'Automation.java'
+          s=p.read_text()
+
+          s=patch(s,'boolean pending=false;',
+              '''boolean pending=false;
+            boolean manualPending=false;
+            boolean manualRunning=false;
+
+            boolean hasPending(){
+              return pending||manualPending;
+            }''')
+
+          s=patch(s,
+              'if(ads.isEmpty())pending=false;',
+              '''if(ads.isEmpty()){
+                pending=false;
+                manualPending=false;
+              }''')
+
+          s=patch(s,
+              'if(running)finish();',
+              'if(running&&!manualRunning)finish();')
+
+          a=s.index('boolean onSongEnd(){')
+          b=s.index('void begin(){',a)
+
+          s=s[:a]+'''boolean onSongEnd(){
+
+              tick();
+
+              if(manualPending&&!running&&
+                s.voice==null&&!s.external()&&
+                !ads.isEmpty()){
+
+                manualPending=false;
+                pending=false;
+                manualRunning=true;
+                resumeCurrent=false;
+                advanceAfter=true;
+
+                begin();
+
+                return true;
+              }
+
+              if(!pending||!adsEnabled||!ready())
+                return false;
+
+              pending=false;
+              manualRunning=false;
+              resumeCurrent=false;
+              advanceAfter=true;
+
+              begin();
+
+              return true;
+            }
+
+            boolean startNow(){
+
+              if(ads.isEmpty()){
+                s.message="Agrega cuñas comerciales";
+                return false;
+              }
+
+              if(running){
+                s.message="Ya hay una tanda en reproducción";
+                return false;
+              }
+
+              if(s.playing()||
+                (s.wantMusic&&s.music!=null)){
+
+                manualPending=true;
+                s.message="Tanda programada al terminar canción";
+
+                return true;
+              }
+
+              if(s.voice!=null||s.external()){
+                s.message="Finaliza primero el audio externo";
+                return false;
+              }
+
+              manualPending=false;
+              pending=false;
+              manualRunning=true;
+
+              resumeCurrent=false;
+              advanceAfter=false;
+
+              s.cancelMix();
+              begin();
+
+              return true;
+            }
+
+            void cancelOrFinish(){
+
+              if(running){
+                finish();
+              }else{
+                pending=false;
+                manualPending=false;
+                s.message="Tanda pendiente cancelada";
+              }
+            }
+
+            '''+s[b:]
+
+          s=patch(s,
+              'running=true;',
+              '''running=true;
+              s.ensurePlayback();''')
+
+          s=patch(s,
+              'running=false;\n',
+              'running=false;\n') 
+
+          a=s.index('void finish(){')
+
+          s=s[:a]+patch(s[a:],
+              'running=false;',
+              '''running=false;
+              manualRunning=false;''')
+
+          s=patch(s,
+              'if(pending)\n',
+              '''if(manualPending)
+                return base+" | TANDA MANUAL EN ESPERA"+
+                  "\\nEntrará al finalizar la canción";
+
+              if(pending)
+          ''')
+
+          s=patch(s,
+              'if(!onAir()||padEvery<=0||',
+              'if(!onAir()||padEvery<=0||')
+
+          s=patch(s,
+              'running||pending)return;',
+              'running||hasPending())return;')
+
+          p.write_text(s)
+
+          p=root/'Main.java'
+          s=p.read_text()
+
+          s=patch(s,'V0.9','V0.9.1')
+
+          s=patch(s,
+              'La música se pausará durante la publicidad.',
+              'La tanda comenzará cuando termine la canción actual.')
+
+          s=patch(s,
+              'if(!a.startNow())toast(studio.message);',
+              '''a.startNow();
+                toast(studio.message);''')
+
+          s=patch(s,
+              '"■ Terminar tanda actual"',
+              '"Cancelar / terminar tanda"')
+
+          s=patch(s,
+              'RED,false,a::finish);',
+              'RED,false,a::cancelOrFinish);')
+
+          a=s.index('void showAds(){')
+          b=s.index('void browseLibrary(){',a)
+
+          s=s[:a]+'''void showAds(){
+              openEditor(true);
+            }
+
+            void openEditor(boolean commercial){
+
+              ScrollView scroll=new ScrollView(this);
+
+              LinearLayout list=new LinearLayout(this);
+              list.setOrientation(1);
+              list.setPadding(dp(8),dp(8),dp(8),dp(8));
+
+              scroll.addView(list);
+
+              fillEditor(list,commercial);
+
+              new AlertDialog.Builder(this)
+                .setTitle(commercial?
+                  "Editar tanda publicitaria":
+                  "Editar lista musical")
+                .setView(scroll)
+                .setPositiveButton("Cerrar",null)
+                .show();
+            }
+
+            void fillEditor(LinearLayout list,
+                boolean commercial){
+
+              list.removeAllViews();
+
+              Automation a=studio.automation;
+
+              int count=commercial?
+                a.ads.size():studio.songs.size();
+
+              if(count==0){
+                text(list,"No hay archivos cargados",
+                  14,Color.WHITE);
+                return;
+              }
+
+              for(int j=0;j<count;j++){
+
+                final int n=j;
+
+                LinearLayout item=new LinearLayout(this);
+                item.setOrientation(1);
+
+                item.setPadding(
+                  dp(8),dp(8),dp(8),dp(8));
+
+                item.setBackground(bg(PANEL,8));
+
+                LinearLayout.LayoutParams lp=
+                  new LinearLayout.LayoutParams(-1,-2);
+
+                lp.setMargins(0,dp(4),0,dp(4));
+
+                list.addView(item,lp);
+
+                boolean locked=!commercial&&
+                  studio.protectedSong(n);
+
+                String mark="";
+
+                if(!commercial){
+
+                  if(studio.music!=null&&n==studio.index)
+                    mark="REPRODUCIENDO";
+
+                  else if(studio.next!=null&&
+                    n==studio.nextIndex)
+                    mark="EN MEZCLA";
+
+                  else if(n==studio.successor())
+                    mark="SIGUIENTE";
+
+                }
+
+                String name=commercial?
+                  studio.name(a.ads.get(n)):
+                  studio.titles.get(n);
+
+                text(item,(n+1)+". "+name,
+                  14,Color.WHITE);
+
+                if(!mark.isEmpty())
+                  text(item,mark,12,GREEN);
+
+                LinearLayout controls=row(item);
+
+                Button up=button(controls,
+                  "▲ Subir",BLUE,true,()->{
+
+                    if(commercial){
+
+                      if(n>0&&n<a.ads.size())
+                        Collections.swap(a.ads,n,n-1);
+
+                      a.save();
+
+                    }else{
+
+                      if(!studio.moveSong(n,-1))
+                        toast("Posición protegida");
+                    }
+
+                    fillEditor(list,commercial);
+                  });
+
+                Button down=button(controls,
+                  "▼ Bajar",BLUE,true,()->{
+
+                    if(commercial){
+
+                      if(n+1<a.ads.size())
+                        Collections.swap(a.ads,n,n+1);
+
+                      a.save();
+
+                    }else{
+
+                      if(!studio.moveSong(n,1))
+                        toast("Posición protegida");
+                    }
+
+                    fillEditor(list,commercial);
+                  });
+
+                Button remove=button(controls,
+                  "Quitar",RED,true,()->{
+
+                    if(commercial){
+
+                      if(n<a.ads.size())
+                        a.ads.remove(n);
+
+                      a.save();
+
+                    }else{
+
+                      if(!studio.removeSong(n))
+                        toast("Canción en uso");
+                    }
+
+                    fillEditor(list,commercial);
+                  });
+
+                up.setEnabled(!locked&&n>0);
+                down.setEnabled(!locked&&n<count-1);
+                remove.setEnabled(!locked);
+
+                if(!commercial){
+
+                  Button priority=button(item,
+                    "Poner como próxima",
+                    0xff22654f,false,()->{
+
+                      if(!studio.prioritize(n))
+                        toast("Canción protegida");
+
+                      fillEditor(list,false);
+                    });
+
+                  priority.setEnabled(!locked);
+                }
+              }
+            }
+
+            '''+s[b:]
+
+          a=s.index('void showQueue(){')
+          b=s.index('String time(int ms){',a)
+
+          s=s[:a]+'''void showQueue(){
+              openEditor(false);
+            }
+
+            '''+s[b:]
+
+          p.write_text(s)
+
+          p=Path('app/build.gradle')
+          s=p.read_text()
+
+          s=patch(s,
+              "applicationId 'com.diciembre.studio.pro.v09'",
+              "applicationId 'com.diciembre.studio.pro.v091'")
+
+          s=patch(s,'versionCode 9','versionCode 10')
+
+          s=patch(s,
+              "versionName '0.9'",
+              "versionName '0.9.1'")
+
+          p.write_text(s)
+
+          p=Path('app/src/main/AndroidManifest.xml')
+          s=p.read_text()
+
+          s=patch(s,
+              'android:label="Diciembre Studio 0.9"',
+              'android:label="Diciembre Studio 0.9.1"')
+
+          p.write_text(s)
+          PY
+      - name: Compilar Studio 0.9.1
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-091
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 

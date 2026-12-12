@@ -34,11 +34,16 @@ jobs:
           p = root / 'Main.java'
           s = p.read_text()
 
-          def change(old,new):
+                    def change(old,new):
               global s
-              if old not in s:
-                  raise RuntimeError('No encontrado: '+old[:100])
-              s=s.replace(old,new)
+              if old in s:
+                  s=s.replace(old,new)
+              else:
+                  pattern=r'\s+'.join(re.escape(part) for part in old.split())
+                  s,n=re.subn(pattern,lambda m:new,s)
+                  if n==0:
+                      raise RuntimeError('No encontrado: '+old[:100])
+
 
           change('LinearLayout layout;', '''LinearLayout layout;
             ProgressBar progress, meter;

@@ -1,1 +1,402 @@
+name: Diciembre Studio PRO 0.4
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pro.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Crear Studio PRO
+        run: |
+          python3 - <<'PY'
+          import re, textwrap, subprocess
+          from pathlib import Path
 
+          original = Path('.github/workflows/apk.yml').read_text()
+          match = re.search(r'(?ms)^      - name: Crear aplicación\n        run: \|\n(.*?)^      - name: Compilar APK', original)
+          if not match:
+              raise RuntimeError('No se encontró el código original')
+          subprocess.run(['bash','-e'], input=textwrap.dedent(match.group(1)), text=True, check=True)
+
+          root = Path('app/src/main/java/com/diciembre/studio')
+          p = root / 'Main.java'
+          s = p.read_text()
+
+          def change(old,new):
+              global s
+              if old not in s:
+                  raise RuntimeError('No encontrado: '+old[:100])
+              s=s.replace(old,new)
+
+          change('LinearLayout layout;', '''LinearLayout layout;
+            ProgressBar progress, meter;
+            TextView upcoming, externalInfo;
+            Button manual;
+            SeekBar cross;
+            EditText user;
+            static boolean autoDuck=true;
+            static boolean manualDuck=false;
+            static int duckPercent=35;
+            static float envelope=1f;
+            float manualMix=-1f;
+            Button[] padUI=new Button[12];
+            int[] colors={0xff28547a,0xff21644f,0xff75404b,0xff62477d};
+            float musicLevel(){return gain/100f*envelope;}
+            String time(int ms){
+              int sec=ms/1000;
+              return String.format(java.util.Locale.US,"%02d:%02d",sec/60,sec%60);
+            }
+          ''')
+
+          change('t.setText(s);t.setTextSize(17);',
+                 't.setText(s);t.setTextSize(14);t.setTextColor(0xffedf3f8);t.setPadding(0,12,0,8);')
+
+          change('b.setText(s);layout.addView(b);',
+                 '''b.setText(s);
+              b.setTextSize(12);
+              b.setTextColor(0xffffffff);
+              b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                s.equals("SALIR AL AIRE")?0xffb32639:
+                s.equals("DETENER EMISIÓN")?0xff65404a:0xff253b50));
+              layout.addView(b);''')
+
+          change('layout.setBackgroundColor(0xff142820);',
+                 'layout.setBackgroundColor(0xff101720);')
+
+          change('label("DICIEMBRE RADIO STUDIO").setTextSize(24);',
+                 '''getWindow().setStatusBarColor(0xff101720);
+              getWindow().setNavigationBarColor(0xff101720);
+              label("◉  DICIEMBRE STUDIO PRO").setTextSize(23);
+              label("DIGITAL RADIO SYSTEM   /   V0.4").setTextColor(0xffffcb68);''')
+
+          change('status=label("Fuera del aire");',
+                 '''status=label("FUERA DEL AIRE");
+              status.setTextSize(18);
+              meter=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+              meter.setMax(100);layout.addView(meter);
+              LinearLayout mainLayout=layout;
+              LinearLayout config=new LinearLayout(this);
+              config.setOrientation(1);
+              button("AJUSTES DEL SERVIDOR",()->config.setVisibility(
+                config.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
+              mainLayout.addView(config);
+              layout=config;
+              SharedPreferences prefs=getSharedPreferences("radio",0);
+              autoDuck=prefs.getBoolean("autoDuck",true);
+              duckPercent=prefs.getInt("duckPercent",35);
+              config.setVisibility(prefs.contains("host")?View.GONE:View.VISIBLE);
+              for(int j=0;j<12;j++){
+                String saved=prefs.getString("pad"+j,null);
+                if(saved!=null&&pads[j]==null)pads[j]=Uri.parse(saved);
+              }
+          ''')
+
+          change('host=field("Servidor","");',
+                 'host=field("Servidor",prefs.getString("host",""));')
+          change('port=field("Puerto de fuente","9027");',
+                 'port=field("Puerto de fuente",prefs.getString("port","9027"));')
+          change('mount=field("Mountpoint Icecast","/stream");',
+                 'mount=field("Mountpoint Icecast",prefs.getString("mount","/stream"));')
+
+          change('protocol=spinner("Icecast","Shoutcast clásico");',
+                 '''user=field("Usuario Icecast",prefs.getString("user","source"));
+              protocol=spinner("Icecast","Shoutcast clásico");
+              protocol.setSelection(prefs.getInt("protocol",0));
+              layout=mainLayout;''')
+
+          change('song=label("Sin canción");',
+                 '''song=label("Sin canción");
+              song.setTextSize(21);
+              song.setTextColor(0xff65d9b6);
+              progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+              progress.setMax(1000);
+              layout.addView(progress);
+              upcoming=label("SIGUIENTE: —");''')
+
+          change('slider("Volumen música",100,gain,n->{gain=n;',
+                 '''label("MEZCLADOR");
+              CheckBox duck=new CheckBox(this);
+              duck.setText("Atenuación automática del audio externo");
+              duck.setTextColor(0xffffffff);
+              duck.setChecked(autoDuck);
+              layout.addView(duck);
+              duck.setOnCheckedChangeListener((v,c)->{
+                autoDuck=c;
+                prefs.edit().putBoolean("autoDuck",c).apply();
+              });
+              externalInfo=label("Detector externo: inactivo");
+              slider("Nivel de música durante audio externo (%)",100,duckPercent,n->{
+                duckPercent=n;
+                prefs.edit().putInt("duckPercent",n).apply();
+              });
+              manual=new Button(this);
+              manual.setText("BAJAR MÚSICA");
+              layout.addView(manual);
+              manual.setOnClickListener(v->manualDuck=!manualDuck);
+              label("CROSSFADER MANUAL  A ↔ B");
+              cross=new SeekBar(this);
+              cross.setMax(100);layout.addView(cross);
+              cross.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                public void onProgressChanged(SeekBar v,int n,boolean fromUser){
+                  if(fromUser)manualCross(n);
+                }
+                public void onStartTrackingTouch(SeekBar v){}
+                public void onStopTrackingTouch(SeekBar v){}
+              });
+              slider("Volumen música",100,gain,n->{gain=n;''')
+
+          change('label("PISADORES SIN BAJAR LA MÚSICA");',
+                 '''label("PISADORES  /  CART WALL").setTextSize(20);
+              label("Toque: emitir · pulsación larga: asignar");
+              LinearLayout padRow=null;''')
+
+          change('Button p=new Button(this);p.setText("PISADOR "+(i+1));\n                layout.addView(p);',
+                 '''if(i%3==0){
+                  padRow=new LinearLayout(this);
+                  padRow.setOrientation(0);layout.addView(padRow);
+                }
+                Button p=new Button(this);
+                padUI[i]=p;
+                p.setText(padName(i));
+                p.setTextSize(11);
+                p.setAllCaps(false);
+                p.setTextColor(0xffffffff);
+                p.setBackgroundTintList(android.content.res.ColorStateList.valueOf(colors[i%4]));
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,100,1f);
+                lp.setMargins(3,3,3,3);
+                padRow.addView(p,lp);''')
+
+          change('void drop(MediaPlayer p){if(p!=null)p.release();}',
+                 '''String padName(int n){
+              if(pads[n]==null)return "PAD "+(n+1);
+              String title=name(pads[n]);
+              if(title==null)return "PAD "+(n+1);
+              return title.length()>20?title.substring(0,20):title;
+            }
+            void manualCross(int percent){
+              if(voice!=null||music==null||songs.size()<2)return;
+              try{
+                if(percent==0){
+                  drop(next);next=null;manualMix=-1f;
+                  music.setVolume(musicLevel(),musicLevel());
+                  return;
+                }
+                if(next==null){
+                  next=player(songs.get((index+1)%songs.size()));
+                  next.setVolume(0,0);next.start();
+                }
+                manualMix=percent/100f;
+                if(percent==100){promote();return;}
+                music.setVolume((1-manualMix)*musicLevel(),(1-manualMix)*musicLevel());
+                next.setVolume(manualMix*musicLevel(),manualMix*musicLevel());
+              }catch(Exception e){toast(e.toString());}
+            }
+            void drop(MediaPlayer p){if(p!=null)p.release();}''')
+
+          change('drop(music);drop(next);music=null;next=null;',
+                 'drop(music);drop(next);music=null;next=null;manualMix=-1f;if(cross!=null)cross.setProgress(0);')
+
+          change('drop(music);music=next;next=null;',
+                 'drop(music);music=next;next=null;manualMix=-1f;if(cross!=null)cross.setProgress(0);')
+
+          change('if(music.isPlaying())music.pause();else music.start();',
+                 '''if(music.isPlaying()){
+                  drop(next);next=null;manualMix=-1f;
+                  music.pause();
+                }else music.start();''')
+
+          change('music.setVolume(gain/100f,gain/100f)',
+                 'music.setVolume(musicLevel(),musicLevel())')
+
+          change('status.setText(Encoder.state);',
+                 '''status.setText(Encoder.state);
+                status.setTextColor(Encoder.state.startsWith("EN DIRECTO")?0xff46e5a2:0xffffcb68);
+                meter.setProgress(Encoder.outputLevel);
+                boolean detected=SystemClock.elapsedRealtime()<Encoder.externalUntil;
+                boolean lower=manualDuck||(autoDuck&&detected);
+                float target=lower?duckPercent/100f:1f;
+                envelope+=(target-envelope)*(lower?0.65f:0.22f);
+                if(Math.abs(envelope-target)<0.01f)envelope=target;
+                externalInfo.setText("EXTERNO: "+Encoder.detectorState+
+                  " · "+(lower?"MÚSICA ATENUADA":"VOLUMEN NORMAL"));
+                manual.setText(manualDuck?"RESTAURAR MÚSICA":"BAJAR MÚSICA");
+                for(int j=0;j<12;j++){
+                  padUI[j].setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                    jingles[j]!=null?0xffb88a2c:colors[j%4]));
+                }''')
+
+          change('song.setText(name(songs.get(index))+" · "+music.getCurrentPosition()/1000+" s");',
+                 '''int pos=music.getCurrentPosition();
+                    int total=music.getDuration();
+                    song.setText(name(songs.get(index))+"\\n"+time(pos)+" / "+time(total));
+                    progress.setProgress(total>0?(int)(1000L*pos/total):0);
+                    upcoming.setText("SIGUIENTE: "+name(songs.get((index+1)%songs.size())));
+                    if(next==null)music.setVolume(musicLevel(),musicLevel());''')
+
+          change('voice==null&&music.isPlaying()&&songs.size()>1&&fade>0',
+                 '(voice==null||noteMode==2)&&music.isPlaying()&&songs.size()>1&&(fade>0||next!=null)')
+          change('if(next==null&&music.getDuration()',
+                 'if(next==null&&fade>0&&music.getDuration()')
+          change('float f=Math.min(1f,(SystemClock.elapsedRealtime()-fadeStart)/(float)Math.max(100,fade*1000));',
+                 'float f=manualMix>=0?manualMix:Math.min(1f,(SystemClock.elapsedRealtime()-fadeStart)/(float)Math.max(100,fade*1000));')
+          change('music.setVolume((1-f)*gain/100f,(1-f)*gain/100f);',
+                 'music.setVolume((1-f)*musicLevel(),(1-f)*musicLevel());')
+          change('next.setVolume(f*gain/100f,f*gain/100f);',
+                 'next.setVolume(f*musicLevel(),f*musicLevel());')
+          change('if(voice!=null||songs.isEmpty())return;',
+                 'if((voice!=null&&noteMode!=2)||songs.isEmpty())return;')
+          change('if(p!=music||voice!=null)return;',
+                 'if(p!=music||(voice!=null&&noteMode!=2))return;')
+
+          change('pads[selectedPad]=list.get(0);toast("Pisador asignado");',
+                 '''pads[selectedPad]=list.get(0);
+                getSharedPreferences("radio",0).edit().putString("pad"+selectedPad,pads[selectedPad].toString()).apply();
+                padUI[selectedPad].setText(padName(selectedPad));
+                toast("Pisador asignado");''')
+
+          change('s.putExtra("protocol",protocol.getSelectedItemPosition());',
+                 '''s.putExtra("protocol",protocol.getSelectedItemPosition());
+                  s.putExtra("user",user.getText().toString().trim());
+                  s.putExtra("autoDuck",autoDuck);
+                  getSharedPreferences("radio",0).edit()
+                    .putString("host",host.getText().toString().trim())
+                    .putString("port",port.getText().toString())
+                    .putString("mount",mount.getText().toString())
+                    .putString("user",user.getText().toString().trim())
+                    .putInt("protocol",protocol.getSelectedItemPosition()).apply();''')
+
+          change('handle(getIntent());\n              h.post(tick);',
+                 '''handle(getIntent());
+              if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=0)
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},6);
+              h.post(tick);''')
+
+          p.write_text(s)
+
+          p=root/'Encoder.java'
+          s=p.read_text()
+
+          change('static volatile boolean active=false;',
+                 '''static volatile boolean active=false;
+            static volatile int outputLevel=0;
+            static volatile long externalUntil=0;
+            static volatile String detectorState="Inactivo";
+            void startDetector(){
+              new Thread(()->{
+                AudioRecord detector=null;
+                try{
+                  AudioPlaybackCaptureConfiguration external=
+                    new AudioPlaybackCaptureConfiguration.Builder(projection)
+                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                    .excludeUid(android.os.Process.myUid()).build();
+                  AudioFormat format=new AudioFormat.Builder()
+                    .setSampleRate(44100)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build();
+                  detector=new AudioRecord.Builder()
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(32768)
+                    .setAudioPlaybackCaptureConfig(external).build();
+                  detector.startRecording();
+                  detectorState="Activado";
+                  short[] samples=new short[2048];
+                  while(!stop){
+                    int count=detector.read(samples,0,samples.length);
+                    if(count<0)throw new IOException("Detector no disponible");
+                    if(count==0)continue;
+                    double energy=0;
+                    for(int j=0;j<count;j++)energy+=(double)samples[j]*samples[j];
+                    double rms=Math.sqrt(energy/count);
+                    if(rms>400){
+                      externalUntil=SystemClock.elapsedRealtime()+800;
+                    }
+                  }
+                }catch(Exception e){
+                  detectorState="Usar control manual";
+                }finally{
+                  if(detector!=null){
+                    try{detector.stop();}catch(Exception e){}
+                    detector.release();
+                  }
+                  externalUntil=0;
+                }
+              },"ExternalAudioDetector").start();
+            }''')
+
+          change('if(active)return START_NOT_STICKY;',
+                 '''if(i!=null&&"DUCK".equals(i.getAction())){
+                if(active)Main.manualDuck=!Main.manualDuck;
+                return START_NOT_STICKY;
+              }
+              if(active)return START_NOT_STICKY;''')
+
+          change('startForeground(1,new Notification.Builder(this,"radio")',
+                 '''PendingIntent duckAction=PendingIntent.getService(this,1,
+                new Intent(this,Encoder.class).setAction("DUCK"),
+                PendingIntent.FLAG_IMMUTABLE);
+              startForeground(1,new Notification.Builder(this,"radio")
+                .addAction(android.R.drawable.ic_media_pause,"Bajar / restaurar música",duckAction)''')
+
+          change('("source:"+password)',
+                 '(i.getStringExtra("user")+":"+password)')
+
+          change('rec.startRecording();',
+                 '''rec.startRecording();
+                detectorState="Desactivado";
+                if(i.getBooleanExtra("autoDuck",true))startDetector();''')
+
+          change('b.put(pcm,0,size);',
+                 '''int peak=0;
+                    for(int j=0;j+1<size;j+=2){
+                      int v=(short)((pcm[j]&255)|(pcm[j+1]<<8));
+                      peak=Math.max(peak,Math.abs(v));
+                    }
+                    outputLevel=Math.min(100,peak*100/32768);
+                    b.put(pcm,0,size);''')
+
+          change('state=end;active=false;stopSelf();',
+                 '''outputLevel=0;externalUntil=0;
+                Main.manualDuck=false;
+                state=end;active=false;stopSelf();''')
+
+          p.write_text(s)
+
+          p=Path('app/build.gradle')
+          s=p.read_text().replace(
+            "applicationId 'com.diciembre.studio'",
+            "applicationId 'com.diciembre.studio.pro'"
+          ).replace("versionCode 1","versionCode 4").replace(
+            "versionName '0.3'","versionName '0.4'"
+          )
+          p.write_text(s)
+
+          p=Path('app/src/main/AndroidManifest.xml')
+          s=p.read_text().replace(
+            '<uses-permission android:name="android.permission.INTERNET"/>',
+            '<uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>'
+          ).replace(
+            'android:label="Diciembre Studio"',
+            'android:label="Diciembre Studio PRO"'
+          )
+          p.write_text(s)
+          PY
+      - name: Compilar PRO
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-04
+          path: app/build/outputs/apk/debug/app-debug.apk

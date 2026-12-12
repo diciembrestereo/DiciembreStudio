@@ -1,1 +1,185 @@
+name: Diciembre Studio PRO PC 1.2 Corregida
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-12-fix.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar y corregir Studio PC 1.2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          function Get-StepBody($file,$start,$end) {
+            $lines = Get-Content $file -Encoding UTF8
+
+            $a = 0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $start
+              } | Select-Object -First 1
+
+            $b = 0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $end
+              } | Select-Object -First 1
+
+            if ($null -eq $a -or $null -eq $b) {
+              throw "Paso no encontrado: $start"
+            }
+
+            return (
+              $lines[($a+3)..($b-1)] |
+              ForEach-Object {
+                $_ -replace '^ {10}', ''
+              }
+            ) -join "`n"
+          }
+
+          $file = ".github/workflows/studio-pc-12.yml"
+
+          $base = Get-StepBody $file `
+            "- name: Recuperar Studio PC 1.1" `
+            "- name: Actualizar Studio PC 1.2"
+
+          & ([scriptblock]::Create($base))
+
+          $script = Get-StepBody $file `
+            "- name: Actualizar Studio PC 1.2" `
+            "- name: Compilar Studio PC 1.2"
+
+          $fix = @'
+          import re
+
+          def patch(old,new):
+              global s
+
+              if old in s:
+                  s=s.replace(old,new,1)
+                  return
+
+              parts=re.split(r'(\s+)',old)
+
+              pattern=''.join(
+                  r'\s+' if part.isspace()
+                  else re.escape(part)
+                  for part in parts
+              )
+
+              matches=list(re.finditer(pattern,s))
+
+              if len(matches)==1:
+                  match=matches[0]
+
+                  s=s[:match.start()]+new+s[match.end():]
+
+                  print(
+                      "Sangria corregida:",
+                      old[:100]
+                  )
+
+                  return
+
+              if len(matches)>1:
+                  raise RuntimeError(
+                      "Coincidencia ambigua: "+old
+                  )
+
+              raise RuntimeError(
+                  "No encontrado incluso sin sangria: "+old
+              )
+
+          '@
+
+          if (!$script.Contains("# VERSION")) {
+            throw "No se encontro el punto de correccion"
+          }
+
+          $script = $script.Replace(
+            "# VERSION",
+            $fix + "`n# VERSION"
+          )
+
+          & ([scriptblock]::Create($script))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          if (!(Test-Path "pc/Program.cs")) {
+            throw "No se genero el programa"
+          }
+
+      - name: Compilar Studio PC 1.2 corregido
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o "$PWD/publish"
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Crear instalador corregido
+        shell: pwsh
+        run: |
+          $lines = Get-Content `
+            ".github/workflows/studio-pc-12.yml" `
+            -Encoding UTF8
+
+          $a = 0..($lines.Length-1) |
+            Where-Object {
+              $lines[$_].Trim() -eq `
+                "- name: Crear instalador PC 1.2"
+            } | Select-Object -First 1
+
+          $b = 0..($lines.Length-1) |
+            Where-Object {
+              $lines[$_].Trim() -eq `
+                "- name: Subir instalador PC 1.2"
+            } | Select-Object -First 1
+
+          if ($null -eq $a -or $null -eq $b) {
+            throw "Instalador no encontrado"
+          }
+
+          $script = (
+            $lines[($a+3)..($b-1)] |
+            ForEach-Object {
+              $_ -replace '^ {10}', ''
+            }
+          ) -join "`n"
+
+          & ([scriptblock]::Create($script))
+
+      - name: Subir instalador corregido
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.2-Corregida
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.2-Corregida
+          path: publish/
+          if-no-files-found: error
 

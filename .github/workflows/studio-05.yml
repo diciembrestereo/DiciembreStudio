@@ -1,1 +1,154 @@
+name: Diciembre Studio PRO 0.5
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-05.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Preparar Studio 0.5
+        run: |
+          python3 - <<'PY'
+          import re
+          import textwrap
+          import subprocess
+          from pathlib import Path
+
+          lines = Path('.github/workflows/studio-pro.yml').read_text().splitlines()
+          start = next(i for i,l in enumerate(lines) if l.strip() == '- name: Crear Studio PRO')
+          end = next(i for i,l in enumerate(lines) if l.strip() == '- name: Compilar PRO')
+          script = textwrap.dedent('\n'.join(lines[start+2:end]))
+          subprocess.run(['bash','-e'],input=script,text=True,check=True)
+
+          root = Path('app/src/main/java/com/diciembre/pro')
+
+          def patch(text, old, new):
+              if old not in text:
+                  raise RuntimeError('No encontrado: '+old)
+              return text.replace(old,new,1)
+
+          p = root / 'Studio.java'
+          s = p.read_text()
+
+          s = patch(s,
+              'return voice!=null&&voiceMode!=2;',
+              'return false;')
+
+          s,n = re.subn(
+              r'if\(mode!=2\)\s*\{\s*cancelMix\(\);\s*if\(wasPlaying\)music.pause\(\);\s*\}',
+              'cancelMix();',
+              s,count=1)
+          if n != 1:
+              raise RuntimeError('No se encontro pausa de notas')
+
+          s = patch(s,
+              'return manualDuck||(autoDuck&&external());',
+              'return voice!=null||manualDuck||(autoDuck&&external());')
+
+          s = patch(s,
+              'if(wasPlaying&&music!=null){',
+              'if(wasPlaying&&music!=null&&playing()){')
+
+          s = patch(s,
+              'if(voiceMode==1)music.start();',
+              '// Continuar sin interrumpir la musica.')
+
+          s = patch(s,
+              'if(voiceMode==3)skip();',
+              'if(voiceMode==2)skip();')
+
+          p.write_text(s)
+
+          p = root / 'Main.java'
+          s = p.read_text()
+
+          s = patch(s,'V0.4','V0.5')
+          s = patch(s,
+              '"Continuar desde donde quedó"',
+              '"Continuar sin reiniciar"')
+
+          s = patch(s,
+              '"Mantener música de fondo",',
+              '')
+
+          s = patch(s,
+              'button(section,"Seleccionar audio",BLUE,false,',
+              '''button(section,"ABRIR WHATSAPP",0xff22654f,false,
+                this::openWhatsApp);
+              button(section,"Seleccionar desde archivos",BLUE,false,''')
+
+          s = patch(s,
+              'void showQueue(){',
+              '''void openWhatsApp(){
+              Intent wa=getPackageManager()
+                .getLaunchIntentForPackage("com.whatsapp");
+              Intent business=getPackageManager()
+                .getLaunchIntentForPackage("com.whatsapp.w4b");
+
+              if(wa!=null&&business!=null){
+                new AlertDialog.Builder(this)
+                  .setTitle("Abrir WhatsApp")
+                  .setItems(new String[]{
+                    "WhatsApp","WhatsApp Business"
+                  },(d,n)->startActivity(n==0?wa:business))
+                  .show();
+              }else if(wa!=null){
+                startActivity(wa);
+              }else if(business!=null){
+                startActivity(business);
+              }else{
+                toast("WhatsApp no disponible");
+              }
+            }
+
+            void showQueue(){''')
+
+          p.write_text(s)
+
+          p = Path('app/src/main/AndroidManifest.xml')
+          s = p.read_text()
+
+          s = patch(s,'<application',
+              '''<queries>
+                <package android:name="com.whatsapp"/>
+                <package android:name="com.whatsapp.w4b"/>
+              </queries>
+              <application''')
+
+          s = patch(s,
+              'android:label="Diciembre Studio PRO"',
+              'android:label="Diciembre Studio 0.5"')
+
+          p.write_text(s)
+
+          p = Path('app/build.gradle')
+          s = p.read_text()
+
+          s = patch(s,
+              "applicationId 'com.diciembre.studio.pro'",
+              "applicationId 'com.diciembre.studio.pro.v05'")
+
+          s = patch(s,"versionCode 4","versionCode 5")
+          s = patch(s,"versionName '0.4'","versionName '0.5'")
+          p.write_text(s)
+          PY
+      - name: Compilar Studio 0.5
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-05
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 

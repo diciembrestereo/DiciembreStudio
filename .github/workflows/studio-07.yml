@@ -1,1 +1,577 @@
+name: Diciembre Studio PRO 0.7
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-07.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Preparar Studio 0.7
+        run: |
+          python3 - <<'PY'
+          import textwrap, subprocess
+          from pathlib import Path
+
+          lines=Path('.github/workflows/studio-06.yml').read_text().splitlines()
+          a=next(i for i,l in enumerate(lines) if l.strip()=='- name: Preparar Studio 0.6')
+          b=next(i for i,l in enumerate(lines) if l.strip()=='- name: Compilar Studio 0.6')
+          subprocess.run(['bash','-e'],input=textwrap.dedent('\n'.join(lines[a+2:b]))+'\n',text=True,check=True)
+
+          root=Path('app/src/main/java/com/diciembre/pro')
+
+          def patch(s,old,new):
+              if old not in s:
+                  raise RuntimeError('No encontrado: '+old)
+              return s.replace(old,new,1)
+
+          p=root/'Main.java'
+          s=p.read_text()
+          s=patch(s,'V0.6','V0.7')
+
+          s=patch(s,
+              'section=panel("DECK B  /  SIGUIENTE");',
+              '''button(section,"CONSOLA FLOTANTE",0xffad293b,false,
+                this::toggleFloating);
+
+            section=panel("DECK B  /  SIGUIENTE");''')
+
+          s=patch(s,'void showQueue(){',
+              '''void toggleFloating(){
+              if(!android.provider.Settings.canDrawOverlays(this)){
+                try{
+                  startActivity(new Intent(
+                    android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:"+getPackageName())));
+                  toast("Autoriza mostrar sobre otras aplicaciones");
+                }catch(Exception e){
+                  toast("Activa el permiso desde Ajustes de Android");
+                }
+                return;
+              }
+
+              boolean enabled=!studio.prefs.getBoolean("floating",false);
+
+              studio.prefs.edit().putBoolean("floating",enabled).apply();
+
+              if(Encoder.active){
+                startService(new Intent(this,Encoder.class)
+                  .setAction("FLOATING"));
+              }
+
+              toast(enabled?
+                "Consola flotante activada para la emisión":
+                "Consola flotante desactivada");
+            }
+
+            void showQueue(){''')
+
+          p.write_text(s)
+
+          p=root/'Encoder.java'
+          s=p.read_text()
+
+          s=patch(s,
+              'Thread detectorThread;',
+              '''Thread detectorThread;
+            FloatingConsole floating;
+
+            void updateFloating(){
+              Studio studio=Studio.get(this);
+
+              if(studio.prefs.getBoolean("floating",false)&&
+                android.provider.Settings.canDrawOverlays(this)){
+
+                if(floating==null)
+                  floating=new FloatingConsole(this);
+
+                floating.show();
+
+              }else if(floating!=null){
+                floating.hide();
+              }
+            }''')
+
+          s=patch(s,
+              'if(active)return START_NOT_STICKY;',
+              '''if("FLOATING".equals(i.getAction())){
+                if(active)updateFloating();
+                else stopSelf();
+                return START_NOT_STICKY;
+              }
+
+              if(active)return START_NOT_STICKY;''')
+
+          s=patch(s,
+              'projection.registerCallback(callback,main);',
+              '''projection.registerCallback(callback,main);
+                updateFloating();''')
+
+          s=patch(s,
+              'public void onDestroy(){',
+              '''public void onDestroy(){
+              if(floating!=null){
+                floating.hide();
+                floating=null;
+              }''')
+
+          p.write_text(s)
+
+          p=root/'Studio.java'
+          s=p.read_text()
+
+          s=patch(s,'void restart(){',
+              '''void stopMusic(){
+              if(locked())return;
+
+              cancelMix();
+
+              if(music!=null){
+                try{
+                  if(music.isPlaying())music.pause();
+                  music.seekTo(0);
+                }catch(Exception e){}
+              }
+
+              message="Música detenida";
+            }
+
+            void restart(){''')
+
+          p.write_text(s)
+
+          p=Path('app/src/main/AndroidManifest.xml')
+          s=p.read_text()
+
+          s=patch(s,
+              '<uses-permission android:name="android.permission.INTERNET"/>',
+              '''<uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>''')
+
+          s=patch(s,
+              'android:label="Diciembre Studio 0.6"',
+              'android:label="Diciembre Studio 0.7"')
+
+          p.write_text(s)
+
+          p=Path('app/build.gradle')
+          s=p.read_text()
+
+          s=patch(s,
+              "applicationId 'com.diciembre.studio.pro.v06'",
+              "applicationId 'com.diciembre.studio.pro.v07'")
+
+          s=patch(s,'versionCode 6','versionCode 7')
+          s=patch(s,"versionName '0.6'","versionName '0.7'")
+          p.write_text(s)
+          PY
+          cat > app/src/main/java/com/diciembre/pro/FloatingConsole.java <<'EOF'
+          package com.diciembre.pro;
+
+          import android.content.*;
+          import android.graphics.Color;
+          import android.graphics.PixelFormat;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.*;
+          import android.provider.Settings;
+          import android.view.*;
+          import android.widget.*;
+
+          public class FloatingConsole {
+
+            final Context ctx;
+            final Studio studio;
+            final WindowManager wm;
+
+            final Handler handler=
+              new Handler(Looper.getMainLooper());
+
+            final int BLUE=0xff2a5277;
+            final int GREEN=0xff23634e;
+            final int RED=0xffad293b;
+            final int GOLD=0xffffcb68;
+            final int DARK=0xff18232e;
+
+            final int[] colors={
+              0xff2a5277,0xff23634e,
+              0xff75414e,0xff624780
+            };
+
+            LinearLayout root,panel,padPanel;
+            WindowManager.LayoutParams params;
+
+            TextView header,status,title;
+            Button playButton,padToggle;
+            Button[] pads=new Button[12];
+
+            boolean visible=false;
+            boolean expanded=false;
+            boolean showPads=false;
+
+            float touchX,touchY;
+            int startX,startY;
+            boolean moved=false;
+
+            FloatingConsole(Context c){
+              ctx=c;
+              studio=Studio.get(c);
+              wm=c.getSystemService(WindowManager.class);
+            }
+
+            int dp(int n){
+              return (int)(n*ctx.getResources()
+                .getDisplayMetrics().density+0.5f);
+            }
+
+            GradientDrawable bg(int color,int radius){
+              GradientDrawable d=new GradientDrawable();
+              d.setColor(color);
+              d.setCornerRadius(dp(radius));
+              return d;
+            }
+
+            TextView text(LinearLayout p,String s,
+                int size,int color){
+
+              TextView t=new TextView(ctx);
+              t.setText(s);
+              t.setTextColor(color);
+              t.setTextSize(size);
+              t.setPadding(dp(5),dp(4),dp(5),dp(4));
+              p.addView(t);
+              return t;
+            }
+
+            LinearLayout row(LinearLayout p){
+              LinearLayout r=new LinearLayout(ctx);
+              r.setOrientation(LinearLayout.HORIZONTAL);
+              p.addView(r,new LinearLayout.LayoutParams(-1,-2));
+              return r;
+            }
+
+            Button button(LinearLayout p,String s,int color,
+                boolean horizontal,Runnable action){
+
+              Button b=new Button(ctx);
+              b.setText(s);
+              b.setTextSize(11);
+              b.setAllCaps(false);
+              b.setTextColor(Color.WHITE);
+              b.setPadding(dp(3),dp(2),dp(3),dp(2));
+              b.setMinHeight(0);
+              b.setMinimumHeight(0);
+              b.setMinimumWidth(0);
+              b.setBackground(bg(color,8));
+
+              LinearLayout.LayoutParams lp=horizontal?
+                new LinearLayout.LayoutParams(0,dp(43),1f):
+                new LinearLayout.LayoutParams(-1,dp(43));
+
+              lp.setMargins(dp(2),dp(2),dp(2),dp(2));
+              p.addView(b,lp);
+              b.setOnClickListener(v->action.run());
+
+              return b;
+            }
+
+            void show(){
+              if(visible)return;
+              if(!Settings.canDrawOverlays(ctx))return;
+
+              try{
+                build();
+
+                params=new WindowManager.LayoutParams(
+                  WindowManager.LayoutParams.WRAP_CONTENT,
+                  WindowManager.LayoutParams.WRAP_CONTENT,
+                  WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                  WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|
+                  WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                  PixelFormat.TRANSLUCENT);
+
+                params.gravity=Gravity.TOP|Gravity.LEFT;
+
+                params.x=Math.max(0,
+                  ctx.getResources().getDisplayMetrics().widthPixels-dp(70));
+
+                params.y=dp(180);
+
+                wm.addView(root,params);
+                visible=true;
+                handler.post(refresh);
+
+              }catch(Exception e){
+                hide();
+                studio.message="Consola flotante no disponible";
+              }
+            }
+
+            void build(){
+              expanded=false;
+              showPads=false;
+
+              root=new LinearLayout(ctx);
+              root.setOrientation(LinearLayout.VERTICAL);
+              root.setPadding(dp(5),dp(5),dp(5),dp(5));
+              root.setBackground(bg(DARK,16));
+
+              header=new TextView(ctx);
+              header.setText("RADIO");
+              header.setTextColor(Color.WHITE);
+              header.setTextSize(12);
+              header.setGravity(Gravity.CENTER);
+              header.setBackground(bg(RED,30));
+              header.setContentDescription("Abrir consola flotante");
+
+              root.addView(header,
+                new LinearLayout.LayoutParams(dp(58),dp(54)));
+
+              header.setOnClickListener(v->toggle());
+
+              header.setOnTouchListener((v,event)->{
+                if(params==null)return false;
+
+                switch(event.getActionMasked()){
+
+                  case MotionEvent.ACTION_DOWN:
+                    touchX=event.getRawX();
+                    touchY=event.getRawY();
+                    startX=params.x;
+                    startY=params.y;
+                    moved=false;
+                    return true;
+
+                  case MotionEvent.ACTION_MOVE:
+                    float dx=event.getRawX()-touchX;
+                    float dy=event.getRawY()-touchY;
+
+                    if(Math.abs(dx)>dp(6)||
+                      Math.abs(dy)>dp(6))moved=true;
+
+                    if(moved){
+                      params.x=startX+(int)dx;
+                      params.y=startY+(int)dy;
+                      clamp();
+                    }
+                    return true;
+
+                  case MotionEvent.ACTION_UP:
+                    if(!moved)v.performClick();
+                    return true;
+
+                  case MotionEvent.ACTION_CANCEL:
+                    return true;
+                }
+
+                return false;
+              });
+
+              ScrollView scroll=new ScrollView(ctx);
+              panel=new LinearLayout(ctx);
+              panel.setOrientation(LinearLayout.VERTICAL);
+
+              int width=Math.min(dp(300),
+                ctx.getResources().getDisplayMetrics().widthPixels-dp(24));
+
+              int height=Math.min(dp(400),
+                ctx.getResources().getDisplayMetrics().heightPixels/2);
+
+              scroll.addView(panel);
+              root.addView(scroll,
+                new LinearLayout.LayoutParams(width,height));
+
+              scroll.setVisibility(View.GONE);
+
+              title=text(panel,"Sin canción",13,GOLD);
+              title.setMaxLines(2);
+
+              status=text(panel,"Volumen normal",12,Color.WHITE);
+
+              LinearLayout r=row(panel);
+
+              button(r,"▼ Bajar música",BLUE,true,()->{
+                studio.manualDuck=true;
+              });
+
+              button(r,"▲ Subir música",GREEN,true,()->{
+                studio.manualDuck=false;
+              });
+
+              r=row(panel);
+
+              playButton=button(r,"▶ Play",GREEN,true,
+                studio::toggle);
+
+              button(r,"■ Stop",RED,true,
+                studio::stopMusic);
+
+              button(panel,"↺ Reiniciar + subir",GREEN,false,()->{
+                studio.manualDuck=false;
+                studio.restart();
+              });
+
+              padToggle=button(panel,"PISADORES ▼",BLUE,false,()->{
+                showPads=!showPads;
+
+                padPanel.setVisibility(
+                  showPads?View.VISIBLE:View.GONE);
+
+                padToggle.setText(
+                  showPads?"PISADORES ▲":"PISADORES ▼");
+
+                if(showPads)padPanel.requestLayout();
+              });
+
+              padPanel=new LinearLayout(ctx);
+              padPanel.setOrientation(LinearLayout.VERTICAL);
+              panel.addView(padPanel);
+              padPanel.setVisibility(View.GONE);
+
+              for(int i=0;i<12;i++){
+
+                if(i%3==0)r=row(padPanel);
+
+                final int n=i;
+
+                pads[i]=button(r,"PAD "+(i+1),
+                  colors[i%4],true,()->{
+                    if(studio.pads[n]==null){
+                      Toast.makeText(ctx,
+                        "Asigna el pisador en Studio",
+                        Toast.LENGTH_SHORT).show();
+                    }else studio.launchPad(n);
+                  });
+
+                pads[i].setMaxLines(2);
+              }
+
+              r=row(panel);
+
+              button(r,"Minimizar",BLUE,true,this::toggle);
+
+              button(r,"Cerrar",RED,true,()->{
+                studio.prefs.edit()
+                  .putBoolean("floating",false).apply();
+                hide();
+              });
+            }
+
+            void toggle(){
+              if(!visible)return;
+
+              expanded=!expanded;
+
+              View scroll=root.getChildAt(1);
+
+              scroll.setVisibility(
+                expanded?View.VISIBLE:View.GONE);
+
+              header.setText(expanded?
+                "DICIEMBRE STUDIO  •  MINIMIZAR":
+                "RADIO");
+
+              header.getLayoutParams().width=expanded?
+                ViewGroup.LayoutParams.MATCH_PARENT:dp(58);
+
+              header.getLayoutParams().height=expanded?
+                dp(42):dp(54);
+
+              header.requestLayout();
+              root.post(this::clamp);
+            }
+
+            void clamp(){
+              if(!visible||root==null)return;
+
+              int w=ctx.getResources()
+                .getDisplayMetrics().widthPixels;
+
+              int h=ctx.getResources()
+                .getDisplayMetrics().heightPixels;
+
+              params.x=Math.max(0,Math.min(
+                params.x,w-root.getWidth()));
+
+              params.y=Math.max(0,Math.min(
+                params.y,h-root.getHeight()-dp(48)));
+
+              try{
+                wm.updateViewLayout(root,params);
+              }catch(Exception e){}
+            }
+
+            final Runnable refresh=new Runnable(){
+              public void run(){
+
+                if(!visible)return;
+
+                if(!Settings.canDrawOverlays(ctx)){
+                  hide();
+                  return;
+                }
+
+                if(expanded){
+
+                  title.setText(studio.title());
+
+                  status.setText(
+                    (studio.lowered()?
+                      "Música de fondo":"Volumen normal")
+                    +" · "+
+                    Math.round(studio.gain*studio.envelope)+"%");
+
+                  playButton.setText(
+                    studio.playing()?"Ⅱ Pausa":"▶ Play");
+
+                  for(int i=0;i<12;i++){
+
+                    String name=studio.padNames[i];
+
+                    if(name==null)name="PAD "+(i+1);
+
+                    if(name.length()>20)
+                      name=name.substring(0,20);
+
+                    pads[i].setText(name);
+
+                    pads[i].setBackground(bg(
+                      studio.padPlayers[i]!=null?
+                        0xffb58c32:colors[i%4],8));
+                  }
+                }
+
+                handler.postDelayed(this,350);
+              }
+            };
+
+            void hide(){
+              visible=false;
+              handler.removeCallbacks(refresh);
+
+              if(root!=null){
+                try{wm.removeView(root);}
+                catch(Exception e){}
+                root=null;
+              }
+            }
+          }
+          EOF
+      - name: Compilar Studio 0.7
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-07
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 

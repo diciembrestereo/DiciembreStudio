@@ -1,1 +1,1938 @@
+name: Diciembre Studio PRO PC 1.0
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Crear Diciembre Studio PC
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pc | Out-Null
+
+          @'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>WinExe</OutputType>
+              <TargetFramework>net8.0-windows</TargetFramework>
+              <UseWindowsForms>true</UseWindowsForms>
+              <ImplicitUsings>enable</ImplicitUsings>
+              <Nullable>disable</Nullable>
+              <AssemblyName>DiciembreStudio</AssemblyName>
+              <Version>1.0.0</Version>
+            </PropertyGroup>
+            <ItemGroup>
+              <PackageReference Include="NAudio" Version="2.2.1" />
+              <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+            </ItemGroup>
+          </Project>
+          '@ | Set-Content pc/DiciembreStudio.csproj -Encoding UTF8
+
+          @'
+          using System;
+          using System.IO;
+          using System.Linq;
+          using System.Drawing;
+          using System.Diagnostics;
+          using System.Collections.Generic;
+          using System.Text.Json;
+          using System.Threading;
+          using System.Threading.Tasks;
+          using System.Windows.Forms;
+          using NAudio.Wave;
+          using NAudio.Wave.SampleProviders;
+          using NAudio.CoreAudioApi;
+          using Microsoft.Web.WebView2.Core;
+          using Microsoft.Web.WebView2.WinForms;
+
+          namespace DiciembreStudio;
+
+          static class Program
+          {
+              [STAThread]
+              static void Main()
+              {
+                  Application.EnableVisualStyles();
+                  Application.SetCompatibleTextRenderingDefault(false);
+                  Application.Run(new Studio());
+              }
+          }
+
+          public class Settings
+          {
+              public List<string> Music {get;set;} = new();
+              public List<string> Ads {get;set;} = new();
+              public string[] Pads {get;set;} = new string[12];
+              public string Host {get;set;} = "";
+              public int Port {get;set;} = 9027;
+              public string Mount {get;set;} = "/live";
+              public string User {get;set;} = "source";
+              public int Gain {get;set;} = 85;
+              public int Fade {get;set;} = 3;
+              public bool AutoAds {get;set;} = false;
+              public bool ShuffleAds {get;set;} = false;
+              public int AdStart {get;set;} = 420;
+              public int AdEnd {get;set;} = 1380;
+              public int Interval {get;set;} = 60;
+          }
+
+          class Song
+          {
+              public string Path;
+              public Song(string path) { Path = path; }
+              public override string ToString()
+                  => System.IO.Path.GetFileNameWithoutExtension(Path);
+          }
+
+          class Track : IDisposable
+          {
+              public AudioFileReader Reader;
+              public ISampleProvider Source;
+              public float Gain = 1f;
+              public float ActualGain = 0f;
+              public bool Paused;
+              public bool Ended;
+
+              public Track(string path)
+              {
+                  Reader = new AudioFileReader(path);
+                  try
+                  {
+                      Source = Reader;
+
+                      if(Source.WaveFormat.Channels == 1)
+                          Source = new MonoToStereoSampleProvider(Source);
+
+                      if(Source.WaveFormat.Channels != 2)
+                          throw new Exception("Audio multicanal no compatible");
+
+                      if(Source.WaveFormat.SampleRate != 44100)
+                          Source = new WdlResamplingSampleProvider(Source,44100);
+                  }
+                  catch
+                  {
+                      Reader.Dispose();
+                      throw;
+                  }
+              }
+
+              public double Duration => Reader.TotalTime.TotalSeconds;
+              public double Position => Reader.CurrentTime.TotalSeconds;
+              public void Dispose() => Reader.Dispose();
+          }
+
+          class AudioEngine : ISampleProvider, IDisposable
+          {
+              public readonly object Sync = new();
+              public WaveFormat WaveFormat {get;} =
+                  WaveFormat.CreateIeeeFloatWaveFormat(44100,2);
+
+              readonly List<Track> tracks = new();
+              readonly MMDeviceEnumerator devices = new();
+              readonly WasapiOut output;
+
+              public MMDevice Device {get;}
+
+              WaveInEvent mic;
+              BufferedWaveProvider micBuffer;
+              ISampleProvider micSource;
+              float[] scratch = new float[8192];
+
+              public float Peak {get;private set;}
+              public bool MicOn => mic != null;
+
+              public AudioEngine()
+              {
+                  Device = devices.GetDefaultAudioEndpoint(
+                      DataFlow.Render,Role.Multimedia);
+
+                  output = new WasapiOut(
+                      Device,AudioClientShareMode.Shared,true,100);
+
+                  output.Init(this.ToWaveProvider());
+                  output.Play();
+              }
+
+              public Track Add(string path)
+              {
+                  lock(Sync)
+                  {
+                      var t = new Track(path);
+                      tracks.Add(t);
+                      return t;
+                  }
+              }
+
+              public void Remove(Track t)
+              {
+                  if(t == null) return;
+
+                  lock(Sync)
+                  {
+                      if(tracks.Remove(t))
+                          t.Dispose();
+                  }
+              }
+
+              public void ToggleMic()
+              {
+                  lock(Sync)
+                  {
+                      if(mic != null)
+                      {
+                          StopMic();
+                          return;
+                      }
+
+                      mic = new WaveInEvent
+                      {
+                          WaveFormat = new WaveFormat(44100,16,1),
+                          BufferMilliseconds = 40
+                      };
+
+                      micBuffer = new BufferedWaveProvider(mic.WaveFormat)
+                      {
+                          ReadFully = true,
+                          DiscardOnBufferOverflow = true,
+                          BufferDuration = TimeSpan.FromSeconds(1)
+                      };
+
+                      micSource = new MonoToStereoSampleProvider(
+                          micBuffer.ToSampleProvider());
+
+                      var buffer = micBuffer;
+
+                      mic.DataAvailable += (_,e) =>
+                          buffer.AddSamples(e.Buffer,0,e.BytesRecorded);
+
+                      try { mic.StartRecording(); }
+                      catch { StopMic(); throw; }
+                  }
+              }
+
+              void StopMic()
+              {
+                  micSource = null;
+
+                  if(mic != null)
+                  {
+                      try { mic.StopRecording(); } catch {}
+                      mic.Dispose();
+                      mic = null;
+                  }
+              }
+
+              public int Read(float[] buffer,int offset,int count)
+              {
+                  lock(Sync)
+                  {
+                      Array.Clear(buffer,offset,count);
+
+                      if(scratch.Length < count)
+                          scratch = new float[count];
+
+                      foreach(var t in tracks)
+                      {
+                          if(t.Paused || t.Ended) continue;
+
+                          int n = 0;
+
+                          try
+                          {
+                              n = t.Source.Read(scratch,0,count);
+                          }
+                          catch
+                          {
+                              t.Ended = true;
+                          }
+
+                          for(int i=0;i<n;i++)
+                          {
+                              t.ActualGain +=
+                                  (t.Gain-t.ActualGain)*0.001f;
+
+                              buffer[offset+i] +=
+                                  scratch[i]*t.ActualGain;
+                          }
+
+                          if(n < count) t.Ended = true;
+                      }
+
+                      if(micSource != null)
+                      {
+                          int n = micSource.Read(scratch,0,count);
+
+                          for(int i=0;i<n;i++)
+                              buffer[offset+i] += scratch[i]*0.8f;
+                      }
+
+                      float peak = 0;
+
+                      for(int i=0;i<count;i++)
+                      {
+                          buffer[offset+i] =
+                              Math.Clamp(buffer[offset+i],-0.98f,0.98f);
+
+                          peak = Math.Max(peak,
+                              Math.Abs(buffer[offset+i]));
+                      }
+
+                      Peak = peak;
+                      return count;
+                  }
+              }
+
+              public void Dispose()
+              {
+                  output.Stop();
+
+                  lock(Sync)
+                  {
+                      StopMic();
+
+                      foreach(var t in tracks) t.Dispose();
+
+                      tracks.Clear();
+                  }
+
+                  output.Dispose();
+                  Device.Dispose();
+                  devices.Dispose();
+              }
+          }
+
+          class RadioStream : IDisposable
+          {
+              Process process;
+              WasapiLoopbackCapture capture;
+              CancellationTokenSource cancel;
+
+              public volatile string Status = "FUERA DEL AIRE";
+
+              public bool Active
+              {
+                  get
+                  {
+                      try
+                      {
+                          return process != null && !process.HasExited;
+                      }
+                      catch { return false; }
+                  }
+              }
+
+              public void Start(
+                  MMDevice device,string host,int port,
+                  string mount,string user,string password)
+              {
+                  Stop();
+
+                  if(string.IsNullOrWhiteSpace(host) ||
+                     string.IsNullOrWhiteSpace(password))
+                      throw new Exception("Completa servidor y contraseña");
+
+                  if(!mount.StartsWith("/")) mount = "/" + mount;
+
+                  var uri = new UriBuilder(
+                      "http",host.Trim(),port,mount).Uri;
+
+                  string url = "icecast://" +
+                      Uri.EscapeDataString(user) + ":" +
+                      Uri.EscapeDataString(password) + "@" +
+                      uri.Authority + uri.AbsolutePath;
+
+                  try
+                  {
+                      capture = new WasapiLoopbackCapture(device);
+
+                      var format = capture.WaveFormat;
+
+                      bool floating =
+                          format.Encoding == WaveFormatEncoding.IeeeFloat;
+
+                      if(format is WaveFormatExtensible ext)
+                          floating = ext.SubFormat ==
+                              new Guid("00000003-0000-0010-8000-00aa00389b71");
+
+                      string sampleFormat = floating
+                          ? (format.BitsPerSample == 64 ? "f64le" : "f32le")
+                          : format.BitsPerSample switch
+                          {
+                              16 => "s16le",
+                              24 => "s24le",
+                              32 => "s32le",
+                              _ => throw new Exception(
+                                  "Formato de salida no compatible")
+                          };
+
+                      var buffer = new BufferedWaveProvider(format)
+                      {
+                          ReadFully = true,
+                          DiscardOnBufferOverflow = true,
+                          BufferDuration = TimeSpan.FromSeconds(3)
+                      };
+
+                      capture.DataAvailable += (_,e) =>
+                          buffer.AddSamples(e.Buffer,0,e.BytesRecorded);
+
+                      string local = Path.Combine(
+                          AppContext.BaseDirectory,"ffmpeg.exe");
+
+                      var info = new ProcessStartInfo
+                      {
+                          FileName = File.Exists(local) ? local : "ffmpeg.exe",
+                          UseShellExecute = false,
+                          CreateNoWindow = true,
+                          RedirectStandardInput = true,
+                          RedirectStandardError = true
+                      };
+
+                      string[] args =
+                      {
+                          "-hide_banner","-loglevel","error",
+                          "-f",sampleFormat,
+                          "-ar",format.SampleRate.ToString(),
+                          "-ac",format.Channels.ToString(),
+                          "-i","pipe:0",
+                          "-vn","-c:a","aac","-b:a","64k",
+                          "-ar","44100","-ac","2",
+                          "-content_type","audio/aac",
+                          "-ice_name","Diciembre Stereo",
+                          "-f","adts",url
+                      };
+
+                      foreach(string a in args)
+                          info.ArgumentList.Add(a);
+
+                      process = Process.Start(info);
+
+                      if(process == null)
+                          throw new Exception("No se pudo iniciar FFmpeg");
+
+                      var current = process;
+
+                      current.ErrorDataReceived += (_,e) =>
+                      {
+                          if(!string.IsNullOrEmpty(e.Data))
+                              Status = "Revisar conexión o codificador";
+                      };
+
+                      current.BeginErrorReadLine();
+
+                      cancel = new CancellationTokenSource();
+
+                      var token = cancel.Token;
+
+                      capture.StartRecording();
+
+                      Status = "ENVIANDO AAC 64K - verificar señal";
+
+                      int bytes = format.AverageBytesPerSecond / 50;
+
+                      bytes -= bytes % format.BlockAlign;
+
+                      _ = Task.Run(async () =>
+                      {
+                          byte[] data = new byte[bytes];
+
+                          using var timer =
+                              new PeriodicTimer(
+                                  TimeSpan.FromMilliseconds(20));
+
+                          try
+                          {
+                              while(await timer.WaitForNextTickAsync(token))
+                              {
+                                  if(current.HasExited) break;
+
+                                  buffer.Read(data,0,data.Length);
+
+                                  await current.StandardInput.BaseStream
+                                      .WriteAsync(data.AsMemory(),token);
+                              }
+                          }
+                          catch(OperationCanceledException) {}
+                          catch
+                          {
+                              if(!token.IsCancellationRequested)
+                                  Status = "Transmisión interrumpida";
+                          }
+                          finally
+                          {
+                              if(!token.IsCancellationRequested)
+                              {
+                                  Status = "Transmisión detenida";
+                                  try { current.Kill(); } catch {}
+                              }
+                          }
+                      },token);
+                  }
+                  catch
+                  {
+                      Stop();
+                      throw;
+                  }
+              }
+
+              public void Stop()
+              {
+                  try { cancel?.Cancel(); } catch {}
+
+                  if(capture != null)
+                  {
+                      try { capture.StopRecording(); } catch {}
+                      capture.Dispose();
+                      capture = null;
+                  }
+
+                  if(process != null)
+                  {
+                      try
+                      {
+                          if(!process.HasExited) process.Kill();
+                      }
+                      catch {}
+
+                      process.Dispose();
+                      process = null;
+                  }
+
+                  cancel?.Dispose();
+                  cancel = null;
+
+                  Status = "FUERA DEL AIRE";
+              }
+
+              public void Dispose() => Stop();
+          }
+
+          class Studio : Form
+          {
+              readonly Color dark = Color.FromArgb(15,23,32);
+              readonly Color panel = Color.FromArgb(29,40,52);
+              readonly Color blue = Color.FromArgb(37,79,121);
+              readonly Color green = Color.FromArgb(32,110,82);
+              readonly Color gold = Color.FromArgb(255,203,104);
+              readonly Color red = Color.FromArgb(147,49,58);
+
+              readonly string dataDir = Path.Combine(
+                  Environment.GetFolderPath(
+                      Environment.SpecialFolder.LocalApplicationData),
+                  "DiciembreStudio");
+
+              readonly AudioEngine audio;
+              readonly RadioStream radio = new();
+              readonly Settings config;
+
+              readonly List<Song> songs = new();
+              readonly List<string> commercials = new();
+              readonly Queue<string> adBlock = new();
+              readonly Track[] padTracks = new Track[12];
+              readonly Button[] padButtons = new Button[12];
+
+              Song currentSong,nextSong;
+              Track current,next,ad;
+
+              bool paused,duck,pending,adRunning,resumeAfterAds;
+              bool closing;
+
+              string notice = "Sistema listo";
+              long lastMinute = -1;
+
+              ListBox musicList,adList;
+              Label deckA,deckB,status,adStatus;
+              Label musicLevel,micState;
+              ProgressBar meter;
+              TrackBar gain,fade;
+
+              TextBox host,mount,user,password;
+              NumericUpDown port,interval;
+              DateTimePicker startTime,endTime;
+              CheckBox automatic,shuffle;
+              Button micButton;
+
+              readonly System.Windows.Forms.Timer timer =
+                  new() { Interval = 100 };
+
+              string SettingsFile =>
+                  Path.Combine(dataDir,"settings.json");
+
+              public Studio()
+              {
+                  Directory.CreateDirectory(dataDir);
+
+                  config = Load();
+
+                  foreach(string path in config.Music)
+                      songs.Add(new Song(path));
+
+                  commercials.AddRange(config.Ads);
+
+                  if(config.Pads == null ||
+                     config.Pads.Length != 12)
+                      config.Pads = new string[12];
+
+                  audio = new AudioEngine();
+
+                  Text = "DICIEMBRE STUDIO PRO PC 1.0";
+                  BackColor = dark;
+                  ForeColor = Color.White;
+                  Font = new Font("Segoe UI",10);
+                  Size = new Size(1280,820);
+                  MinimumSize = new Size(1000,650);
+                  StartPosition = FormStartPosition.CenterScreen;
+
+                  Build();
+                  RefreshLists();
+
+                  timer.Tick += (_,_) => TickStudio();
+                  timer.Start();
+              }
+
+              Settings Load()
+              {
+                  try
+                  {
+                      if(File.Exists(SettingsFile))
+                          return JsonSerializer.Deserialize<Settings>(
+                              File.ReadAllText(SettingsFile))
+                              ?? new Settings();
+                  }
+                  catch {}
+
+                  return new Settings();
+              }
+
+              void Save()
+              {
+                  try
+                  {
+                      config.Music = songs.Select(s=>s.Path).ToList();
+                      config.Ads = commercials.ToList();
+
+                      config.Host = host.Text;
+                      config.Port = (int)port.Value;
+                      config.Mount = mount.Text;
+                      config.User = user.Text;
+                      config.Gain = gain.Value;
+                      config.Fade = fade.Value;
+                      config.AutoAds = automatic.Checked;
+                      config.ShuffleAds = shuffle.Checked;
+                      config.Interval = (int)interval.Value;
+
+                      config.AdStart =
+                          startTime.Value.Hour*60+startTime.Value.Minute;
+
+                      config.AdEnd =
+                          endTime.Value.Hour*60+endTime.Value.Minute;
+
+                      File.WriteAllText(
+                          SettingsFile,JsonSerializer.Serialize(config));
+                  }
+                  catch {}
+              }
+
+              Label LabelFor(string value,int size = 10)
+              {
+                  return new Label
+                  {
+                      Text = value,
+                      ForeColor = Color.White,
+                      Font = new Font("Segoe UI",size),
+                      AutoSize = true,
+                      Margin = new Padding(5,5,5,5)
+                  };
+              }
+
+              FlowLayoutPanel Flow(bool wrap = true)
+              {
+                  return new FlowLayoutPanel
+                  {
+                      Dock = DockStyle.Fill,
+                      WrapContents = wrap,
+                      AutoScroll = true,
+                      BackColor = panel,
+                      Padding = new Padding(4)
+                  };
+              }
+
+              Button Btn(
+                  Control parent,string caption,Action action,
+                  Color? color = null,int width = 125)
+              {
+                  var b = new Button
+                  {
+                      Text = caption,
+                      Width = width,
+                      Height = 36,
+                      BackColor = color ?? blue,
+                      ForeColor = Color.White,
+                      FlatStyle = FlatStyle.Flat,
+                      Margin = new Padding(3)
+                  };
+
+                  b.FlatAppearance.BorderSize = 0;
+
+                  b.Click += (_,_) =>
+                  {
+                      try { action(); }
+                      catch(Exception e)
+                      {
+                          notice = e.Message;
+
+                          MessageBox.Show(
+                              this,e.Message,"Diciembre Studio");
+                      }
+                  };
+
+                  parent.Controls.Add(b);
+                  return b;
+              }
+
+              ListBox NewList()
+              {
+                  return new ListBox
+                  {
+                      Dock = DockStyle.Fill,
+                      BackColor = panel,
+                      ForeColor = Color.White,
+                      BorderStyle = BorderStyle.None,
+                      HorizontalScrollbar = true,
+                      IntegralHeight = false
+                  };
+              }
+
+              void Build()
+              {
+                  var root = new TableLayoutPanel
+                  {
+                      Dock = DockStyle.Fill,
+                      ColumnCount = 1,
+                      RowCount = 4,
+                      BackColor = dark,
+                      Padding = new Padding(6)
+                  };
+
+                  root.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,48));
+                  root.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,155));
+                  root.RowStyles.Add(
+                      new RowStyle(SizeType.Percent,100));
+                  root.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,32));
+
+                  Controls.Add(root);
+
+                  var header = Flow();
+
+                  var brand = LabelFor(
+                      "DICIEMBRE STUDIO PRO",18);
+
+                  brand.ForeColor = gold;
+                  header.Controls.Add(brand);
+
+                  Btn(header,"CONECTAR",Connect,green,115);
+                  Btn(header,"DESCONECTAR",()=>radio.Stop(),red,130);
+
+                  status = LabelFor("FUERA DEL AIRE",11);
+                  header.Controls.Add(status);
+
+                  root.Controls.Add(header,0,0);
+
+                  var top = new TableLayoutPanel
+                  {
+                      Dock = DockStyle.Fill,
+                      ColumnCount = 2,
+                      RowCount = 2,
+                      BackColor = dark
+                  };
+
+                  top.ColumnStyles.Add(
+                      new ColumnStyle(SizeType.Percent,50));
+                  top.ColumnStyles.Add(
+                      new ColumnStyle(SizeType.Percent,50));
+
+                  top.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,58));
+                  top.RowStyles.Add(
+                      new RowStyle(SizeType.Percent,100));
+
+                  deckA = LabelFor("DECK A | Sin canción",13);
+                  deckA.ForeColor = Color.LightGreen;
+
+                  deckB = LabelFor("DECK B | Siguiente",13);
+                  deckB.ForeColor = Color.LightSkyBlue;
+
+                  top.Controls.Add(deckA,0,0);
+                  top.Controls.Add(deckB,1,0);
+
+                  var control = Flow();
+
+                  Btn(control,"PLAY",Play,green,72);
+                  Btn(control,"PAUSA",Pause,blue,72);
+                  Btn(control,"STOP",StopAll,red,72);
+                  Btn(control,"REINICIAR",Restart,blue,95);
+                  Btn(control,"SIGUIENTE",Skip,blue,100);
+                  Btn(control,"BAJAR MUSICA",()=>duck=true,blue,125);
+                  Btn(control,"SUBIR MUSICA",()=>duck=false,green,125);
+
+                  gain = new TrackBar
+                  {
+                      Minimum = 0,
+                      Maximum = 100,
+                      Value = Math.Clamp(config.Gain,0,100),
+                      Width = 125,
+                      TickStyle = TickStyle.None
+                  };
+
+                  musicLevel = LabelFor("Música");
+
+                  control.Controls.Add(musicLevel);
+                  control.Controls.Add(gain);
+
+                  top.Controls.Add(control,0,1);
+
+                  var mix = Flow();
+
+                  mix.Controls.Add(LabelFor("Crossfade"));
+
+                  fade = new TrackBar
+                  {
+                      Minimum = 0,
+                      Maximum = 12,
+                      Value = Math.Clamp(config.Fade,0,12),
+                      Width = 120
+                  };
+
+                  mix.Controls.Add(fade);
+
+                  micButton = Btn(mix,"MIC OFF",ToggleMic,red,95);
+
+                  micState = LabelFor("Micrófono apagado");
+                  mix.Controls.Add(micState);
+
+                  meter = new ProgressBar
+                  {
+                      Width = 180,
+                      Height = 20,
+                      Maximum = 100
+                  };
+
+                  mix.Controls.Add(meter);
+
+                  Btn(mix,"TANDA AHORA",RequestAds,green,135);
+
+                  top.Controls.Add(mix,1,1);
+
+                  root.Controls.Add(top,0,1);
+
+                  var split = new SplitContainer
+                  {
+                      Dock = DockStyle.Fill,
+                      Width = 1200,
+                      SplitterDistance = 635,
+                      BackColor = dark
+                  };
+
+                  root.Controls.Add(split,0,2);
+
+                  var left = new TableLayoutPanel
+                  {
+                      Dock = DockStyle.Fill,
+                      RowCount = 4,
+                      ColumnCount = 1,
+                      BackColor = dark
+                  };
+
+                  left.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,88));
+                  left.RowStyles.Add(
+                      new RowStyle(SizeType.Percent,100));
+                  left.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,28));
+                  left.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,145));
+
+                  split.Panel1.Controls.Add(left);
+
+                  var musicButtons = Flow();
+
+                  Btn(musicButtons,"+ CANCIONES",AddMusic,green);
+                  Btn(musicButtons,"SUBIR",()=>MoveMusic(-1),blue,70);
+                  Btn(musicButtons,"BAJAR",()=>MoveMusic(1),blue,70);
+                  Btn(musicButtons,"QUITAR",RemoveMusic,red,80);
+                  Btn(musicButtons,"PONER SIGUIENTE",Prioritize,blue,150);
+                  Btn(musicButtons,"REPRODUCIR",PlaySelected,green);
+
+                  left.Controls.Add(musicButtons,0,0);
+
+                  musicList = NewList();
+
+                  musicList.DoubleClick += (_,_)=>PlaySelected();
+
+                  left.Controls.Add(musicList,0,1);
+
+                  left.Controls.Add(
+                      LabelFor("PISADORES - clic derecho para cargar"),0,2);
+
+                  var padGrid = new TableLayoutPanel
+                  {
+                      Dock = DockStyle.Fill,
+                      ColumnCount = 4,
+                      RowCount = 3
+                  };
+
+                  for(int c=0;c<4;c++)
+                      padGrid.ColumnStyles.Add(
+                          new ColumnStyle(SizeType.Percent,25));
+
+                  for(int r=0;r<3;r++)
+                      padGrid.RowStyles.Add(
+                          new RowStyle(SizeType.Percent,33.33f));
+
+                  Color[] padColors =
+                  {
+                      blue,green,red,Color.FromArgb(99,67,136)
+                  };
+
+                  for(int i=0;i<12;i++)
+                  {
+                      int n=i;
+
+                      var b = Btn(
+                          padGrid,"PAD "+(i+1),
+                          ()=>LaunchPad(n),padColors[i%4]);
+
+                      b.Dock = DockStyle.Fill;
+
+                      b.MouseUp += (_,e) =>
+                      {
+                          if(e.Button == MouseButtons.Right)
+                              AssignPad(n);
+                      };
+
+                      padButtons[i]=b;
+
+                      padGrid.SetCellPosition(
+                          b,new TableLayoutPanelCellPosition(i%4,i/4));
+
+                      UpdatePad(i);
+                  }
+
+                  left.Controls.Add(padGrid,0,3);
+
+                  var tabs = new TabControl
+                  {
+                      Dock = DockStyle.Fill
+                  };
+
+                  split.Panel2.Controls.Add(tabs);
+
+                  var wa = new TabPage("WhatsApp");
+                  var yt = new TabPage("YouTube");
+                  var ads = new TabPage("Publicidad");
+                  var connection = new TabPage("Servidor");
+
+                  tabs.TabPages.AddRange(
+                      new[]{wa,yt,ads,connection});
+
+                  AddWeb(wa,"https://web.whatsapp.com/","WhatsApp");
+                  AddWeb(yt,"https://www.youtube.com/","YouTube");
+
+                  BuildAds(ads);
+                  BuildConnection(connection);
+
+                  adStatus = LabelFor("Sistema listo");
+                  root.Controls.Add(adStatus,0,3);
+              }
+
+              async void AddWeb(
+                  TabPage page,string url,string profile)
+              {
+                  var browser = new WebView2
+                  {
+                      Dock = DockStyle.Fill
+                  };
+
+                  var bar = new FlowLayoutPanel
+                  {
+                      Dock = DockStyle.Top,
+                      Height = 45,
+                      BackColor = panel
+                  };
+
+                  Btn(bar,"ABRIR EN EDGE",()=>
+                      Process.Start(new ProcessStartInfo(url)
+                      {
+                          UseShellExecute=true
+                      }),blue,145);
+
+                  Btn(bar,"RECARGAR",()=>
+                      browser.CoreWebView2?.Reload(),blue,100);
+
+                  page.Controls.Add(browser);
+                  page.Controls.Add(bar);
+                  bar.BringToFront();
+
+                  try
+                  {
+                      var environment =
+                          await CoreWebView2Environment.CreateAsync(
+                              null,Path.Combine(dataDir,profile));
+
+                      if(closing) return;
+
+                      await browser.EnsureCoreWebView2Async(environment);
+
+                      if(!closing) browser.Source = new Uri(url);
+                  }
+                  catch
+                  {
+                      if(!closing)
+                          notice = profile+
+                              ": utiliza Abrir en Edge";
+                  }
+              }
+
+              DateTimePicker TimePicker(int minutes)
+              {
+                  return new DateTimePicker
+                  {
+                      Format = DateTimePickerFormat.Custom,
+                      CustomFormat = "HH:mm",
+                      ShowUpDown = true,
+                      Width = 95,
+                      Value = DateTime.Today.AddMinutes(minutes)
+                  };
+              }
+
+              void BuildAds(TabPage page)
+              {
+                  var layout = new TableLayoutPanel
+                  {
+                      Dock = DockStyle.Fill,
+                      RowCount = 3,
+                      ColumnCount = 1,
+                      BackColor = dark
+                  };
+
+                  layout.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,90));
+
+                  layout.RowStyles.Add(
+                      new RowStyle(SizeType.Percent,100));
+
+                  layout.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,175));
+
+                  page.Controls.Add(layout);
+
+                  var buttons = Flow();
+
+                  Btn(buttons,"+ CUÑAS",AddAds,green,100);
+                  Btn(buttons,"SUBIR",()=>MoveAds(-1),blue,70);
+                  Btn(buttons,"BAJAR",()=>MoveAds(1),blue,70);
+                  Btn(buttons,"QUITAR",RemoveAd,red,75);
+                  Btn(buttons,"EMITIR TANDA",RequestAds,green,135);
+                  Btn(buttons,"CANCELAR",CancelAds,red,100);
+
+                  layout.Controls.Add(buttons,0,0);
+
+                  adList = NewList();
+                  layout.Controls.Add(adList,0,1);
+
+                  var settings = Flow();
+
+                  automatic = new CheckBox
+                  {
+                      Text="Publicidad automática",
+                      Checked=config.AutoAds,
+                      ForeColor=Color.White,
+                      Width=205
+                  };
+
+                  shuffle = new CheckBox
+                  {
+                      Text="Orden aleatorio",
+                      Checked=config.ShuffleAds,
+                      ForeColor=Color.White,
+                      Width=160
+                  };
+
+                  settings.Controls.Add(automatic);
+                  settings.Controls.Add(shuffle);
+
+                  settings.Controls.Add(LabelFor("Desde"));
+
+                  startTime = TimePicker(config.AdStart);
+                  settings.Controls.Add(startTime);
+
+                  settings.Controls.Add(LabelFor("Hasta"));
+
+                  endTime = TimePicker(config.AdEnd);
+                  settings.Controls.Add(endTime);
+
+                  settings.Controls.Add(LabelFor("Cada"));
+
+                  interval = new NumericUpDown
+                  {
+                      Minimum=1,
+                      Maximum=1440,
+                      Value=Math.Clamp(config.Interval,1,1440),
+                      Width=70
+                  };
+
+                  settings.Controls.Add(interval);
+                  settings.Controls.Add(LabelFor("minutos"));
+
+                  Btn(settings,"GUARDAR",Save,green);
+
+                  layout.Controls.Add(settings,0,2);
+              }
+
+              TextBox Field(
+                  Control parent,string label,string value,
+                  bool secret=false)
+              {
+                  parent.Controls.Add(LabelFor(label));
+
+                  var box = new TextBox
+                  {
+                      Text=value,
+                      Width=360,
+                      UseSystemPasswordChar=secret
+                  };
+
+                  parent.Controls.Add(box);
+                  return box;
+              }
+
+              void BuildConnection(TabPage page)
+              {
+                  var p = Flow();
+
+                  p.FlowDirection=FlowDirection.TopDown;
+                  p.WrapContents=false;
+
+                  page.Controls.Add(p);
+
+                  host = Field(p,"Servidor / IP",config.Host);
+
+                  p.Controls.Add(LabelFor("Puerto"));
+
+                  port = new NumericUpDown
+                  {
+                      Minimum=1,
+                      Maximum=65535,
+                      Value=Math.Clamp(config.Port,1,65535),
+                      Width=120
+                  };
+
+                  p.Controls.Add(port);
+
+                  mount = Field(p,"Mount point",config.Mount);
+                  user = Field(p,"Usuario",config.User);
+                  password = Field(p,"Contraseña","",true);
+
+                  p.Controls.Add(LabelFor(
+                      "Icecast | AAC estéreo | 64 kbps"));
+
+                  p.Controls.Add(LabelFor(
+                      "Captura el audio general de Windows"));
+
+                  Btn(p,"CONECTAR",Connect,green,180);
+                  Btn(p,"DESCONECTAR",()=>radio.Stop(),red,180);
+                  Btn(p,"GUARDAR",Save,blue,180);
+              }
+
+              string[] Pick(bool multiple)
+              {
+                  using var dialog = new OpenFileDialog
+                  {
+                      Multiselect=multiple,
+                      Filter="Audio|*.mp3;*.wav;*.m4a;*.aac;*.wma;*.flac|Todos|*.*"
+                  };
+
+                  return dialog.ShowDialog(this)==DialogResult.OK
+                      ? dialog.FileNames : Array.Empty<string>();
+              }
+
+              void AddMusic()
+              {
+                  foreach(string path in Pick(true))
+                      songs.Add(new Song(path));
+
+                  RefreshLists();
+                  Save();
+              }
+
+              void AddAds()
+              {
+                  foreach(string path in Pick(true))
+                      if(!commercials.Contains(path))
+                          commercials.Add(path);
+
+                  RefreshLists();
+                  Save();
+              }
+
+              bool Protected(Song s)
+                  => s==currentSong || s==nextSong;
+
+              void MoveMusic(int direction)
+              {
+                  int i=musicList.SelectedIndex;
+                  int n=i+direction;
+
+                  if(i<0||n<0||n>=songs.Count) return;
+
+                  lock(audio.Sync)
+                  {
+                      if(Protected(songs[i])||Protected(songs[n]))
+                      {
+                          notice="Canción en uso: posición protegida";
+                          return;
+                      }
+
+                      (songs[i],songs[n])=(songs[n],songs[i]);
+                  }
+
+                  RefreshLists();
+                  musicList.SelectedIndex=n;
+                  Save();
+              }
+
+              void RemoveMusic()
+              {
+                  int i=musicList.SelectedIndex;
+
+                  if(i<0) return;
+
+                  if(Protected(songs[i]))
+                  {
+                      notice="No se puede quitar una canción en uso";
+                      return;
+                  }
+
+                  songs.RemoveAt(i);
+                  RefreshLists();
+                  Save();
+              }
+
+              void Prioritize()
+              {
+                  int i=musicList.SelectedIndex;
+
+                  if(i<0||Protected(songs[i])) return;
+
+                  Song s=songs[i];
+
+                  songs.RemoveAt(i);
+
+                  Song anchor=nextSong??currentSong;
+
+                  int target=anchor==null
+                      ? 0 : songs.IndexOf(anchor)+1;
+
+                  songs.Insert(target,s);
+
+                  RefreshLists();
+                  musicList.SelectedIndex=target;
+                  Save();
+              }
+
+              void MoveAds(int direction)
+              {
+                  int i=adList.SelectedIndex;
+                  int n=i+direction;
+
+                  if(i<0||n<0||n>=commercials.Count) return;
+
+                  (commercials[i],commercials[n])=
+                      (commercials[n],commercials[i]);
+
+                  RefreshLists();
+                  adList.SelectedIndex=n;
+                  Save();
+              }
+
+              void RemoveAd()
+              {
+                  int i=adList.SelectedIndex;
+
+                  if(i<0) return;
+
+                  commercials.RemoveAt(i);
+
+                  if(commercials.Count==0) pending=false;
+
+                  RefreshLists();
+                  Save();
+              }
+
+              void RefreshLists()
+              {
+                  int selected=musicList.SelectedIndex;
+                  int adSelected=adList.SelectedIndex;
+
+                  musicList.BeginUpdate();
+
+                  musicList.Items.Clear();
+
+                  foreach(var s in songs)
+                  {
+                      string mark=s==currentSong ? "[A] " :
+                          s==nextSong ? "[B] " : "";
+
+                      musicList.Items.Add(mark+s.ToString());
+                  }
+
+                  if(selected>=0&&selected<musicList.Items.Count)
+                      musicList.SelectedIndex=selected;
+
+                  musicList.EndUpdate();
+
+                  adList.Items.Clear();
+
+                  foreach(var path in commercials)
+                      adList.Items.Add(
+                          Path.GetFileNameWithoutExtension(path));
+
+                  if(adSelected>=0&&adSelected<adList.Items.Count)
+                      adList.SelectedIndex=adSelected;
+              }
+
+              Song Successor()
+              {
+                  if(songs.Count==0) return null;
+
+                  int i=songs.IndexOf(currentSong);
+
+                  return songs[(i+1)%songs.Count];
+              }
+
+              void StartSong(Song song)
+              {
+                  if(adRunning||song==null) return;
+
+                  lock(audio.Sync)
+                  {
+                      audio.Remove(current);
+                      audio.Remove(next);
+
+                      current=null;
+                      next=null;
+                      nextSong=null;
+                      paused=false;
+
+                      int first=Math.Max(0,songs.IndexOf(song));
+
+                      for(int k=0;k<songs.Count;k++)
+                      {
+                          currentSong=songs[(first+k)%songs.Count];
+
+                          try
+                          {
+                              current=audio.Add(currentSong.Path);
+                              current.Gain=MusicGain();
+                              notice="Reproduciendo "+currentSong;
+                              break;
+                          }
+                          catch
+                          {
+                              notice="Archivo no disponible: "+currentSong;
+                          }
+                      }
+
+                      if(current==null) currentSong=null;
+                  }
+
+                  RefreshLists();
+              }
+
+              float MusicGain()
+                  => gain.Value/100f*(duck?0.25f:1f);
+
+              void Play()
+              {
+                  if(adRunning) return;
+
+                  if(current==null)
+                  {
+                      PlaySelected();
+                      return;
+                  }
+
+                  lock(audio.Sync)
+                  {
+                      paused=false;
+                      current.Paused=false;
+                      if(next!=null) next.Paused=false;
+                  }
+              }
+
+              void PlaySelected()
+              {
+                  if(adRunning||songs.Count==0) return;
+
+                  int i=Math.Max(0,musicList.SelectedIndex);
+
+                  StartSong(songs[i]);
+              }
+
+              void Pause()
+              {
+                  lock(audio.Sync)
+                  {
+                      paused=true;
+
+                      if(current!=null) current.Paused=true;
+                      if(next!=null) next.Paused=true;
+                  }
+              }
+
+              void Restart()
+              {
+                  if(!adRunning&&currentSong!=null)
+                  {
+                      duck=false;
+                      StartSong(currentSong);
+                  }
+              }
+
+              void Skip()
+              {
+                  if(adRunning) return;
+
+                  if(pending)
+                  {
+                      BeginAds(true);
+                      return;
+                  }
+
+                  StartSong(Successor());
+              }
+
+              void StopAll()
+              {
+                  lock(audio.Sync)
+                  {
+                      audio.Remove(current);
+                      audio.Remove(next);
+                      audio.Remove(ad);
+
+                      current=null;
+                      next=null;
+                      ad=null;
+                      currentSong=null;
+                      nextSong=null;
+
+                      adRunning=false;
+                      pending=false;
+                      paused=false;
+
+                      adBlock.Clear();
+
+                      for(int i=0;i<12;i++)
+                      {
+                          audio.Remove(padTracks[i]);
+                          padTracks[i]=null;
+                      }
+                  }
+
+                  RefreshLists();
+              }
+
+              void BeginMix()
+              {
+                  if(next!=null||pending||
+                      songs.Count<2||fade.Value==0) return;
+
+                  var candidate=Successor();
+
+                  if(candidate==currentSong||candidate==null) return;
+
+                  try
+                  {
+                      next=audio.Add(candidate.Path);
+                      next.Gain=0;
+                      nextSong=candidate;
+
+                      RefreshLists();
+                  }
+                  catch
+                  {
+                      notice="No se pudo preparar Deck B";
+                  }
+              }
+
+              void Promote()
+              {
+                  if(next==null) return;
+
+                  audio.Remove(current);
+
+                  current=next;
+                  currentSong=nextSong;
+                  current.Gain=MusicGain();
+
+                  next=null;
+                  nextSong=null;
+
+                  RefreshLists();
+              }
+
+              void RequestAds()
+              {
+                  if(commercials.Count==0)
+                  {
+                      notice="Agrega cuñas primero";
+                      return;
+                  }
+
+                  if(adRunning) return;
+
+                  if(current!=null)
+                  {
+                      pending=true;
+                      notice="Tanda en espera: finalizará la canción";
+                  }
+                  else BeginAds(false);
+              }
+
+              void BeginAds(bool resume)
+              {
+                  if(adRunning||commercials.Count==0) return;
+
+                  pending=false;
+
+                  resumeAfterAds=resume;
+
+                  audio.Remove(current);
+                  audio.Remove(next);
+
+                  current=null;
+                  next=null;
+                  nextSong=null;
+
+                  adRunning=true;
+
+                  var block=commercials.ToList();
+
+                  if(shuffle.Checked)
+                      block=block.OrderBy(_=>Random.Shared.Next()).ToList();
+
+                  adBlock.Clear();
+
+                  foreach(string path in block)
+                      adBlock.Enqueue(path);
+
+                  NextAd();
+              }
+
+              void NextAd()
+              {
+                  audio.Remove(ad);
+                  ad=null;
+
+                  while(adBlock.Count>0)
+                  {
+                      string path=adBlock.Dequeue();
+
+                      try
+                      {
+                          ad=audio.Add(path);
+                          ad.Gain=0.9f;
+
+                          notice="Publicidad: "+
+                              Path.GetFileNameWithoutExtension(path);
+
+                          return;
+                      }
+                      catch
+                      {
+                          notice="Cuña no disponible";
+                      }
+                  }
+
+                  EndAds();
+              }
+
+              void EndAds()
+              {
+                  audio.Remove(ad);
+
+                  ad=null;
+
+                  adRunning=false;
+
+                  if(resumeAfterAds)
+                      StartSong(Successor());
+                  else
+                  {
+                      currentSong=null;
+                      RefreshLists();
+                  }
+
+                  notice="Tanda finalizada";
+              }
+
+              void CancelAds()
+              {
+                  pending=false;
+
+                  if(adRunning)
+                  {
+                      adBlock.Clear();
+                      EndAds();
+                  }
+                  else notice="Tanda pendiente cancelada";
+              }
+
+              int Minutes(DateTime time)
+                  => time.Hour*60+time.Minute;
+
+              bool Due(int minute)
+              {
+                  int start=Minutes(startTime.Value);
+                  int end=Minutes(endTime.Value);
+
+                  int elapsed=(minute-start+1440)%1440;
+                  int span=(end-start+1440)%1440;
+
+                  return elapsed<=span &&
+                      elapsed%(int)interval.Value==0;
+              }
+
+              void Schedule()
+              {
+                  DateTime now=DateTime.Now;
+
+                  long key=DateTimeOffset.Now.ToUnixTimeSeconds()/60;
+
+                  if(lastMinute==key) return;
+
+                  long previous=lastMinute;
+
+                  lastMinute=key;
+
+                  if(previous<0) return;
+
+                  if(!automatic.Checked||
+                      !radio.Active||
+                      adRunning||
+                      commercials.Count==0) return;
+
+                  if(Due(Minutes(now))) RequestAds();
+              }
+
+              string NextAdTime()
+              {
+                  if(!automatic.Checked) return "Automático OFF";
+
+                  DateTime now=DateTime.Now;
+
+                  for(int i=1;i<=1440;i++)
+                  {
+                      var nextTime=now.AddMinutes(i);
+
+                      if(Due(Minutes(nextTime)))
+                          return "Próxima "+nextTime.ToString("HH:mm");
+                  }
+
+                  return "Sin horario";
+              }
+
+              void AssignPad(int n)
+              {
+                  var files=Pick(false);
+
+                  if(files.Length==0) return;
+
+                  config.Pads[n]=files[0];
+
+                  UpdatePad(n);
+                  Save();
+              }
+
+              void UpdatePad(int n)
+              {
+                  string path=config.Pads[n];
+
+                  padButtons[n].Text=string.IsNullOrEmpty(path)
+                      ? "PAD "+(n+1)
+                      : Path.GetFileNameWithoutExtension(path);
+              }
+
+              void LaunchPad(int n)
+              {
+                  if(string.IsNullOrEmpty(config.Pads[n]))
+                  {
+                      AssignPad(n);
+                      return;
+                  }
+
+                  lock(audio.Sync)
+                  {
+                      if(padTracks[n]!=null)
+                      {
+                          audio.Remove(padTracks[n]);
+                          padTracks[n]=null;
+                          UpdatePad(n);
+                          return;
+                      }
+
+                      padTracks[n]=audio.Add(config.Pads[n]);
+                      padTracks[n].Gain=0.65f;
+
+                      padButtons[n].Text="STOP | "+
+                          Path.GetFileNameWithoutExtension(config.Pads[n]);
+                  }
+              }
+
+              void ToggleMic()
+              {
+                  if(!audio.MicOn)
+                  {
+                      if(MessageBox.Show(
+                          this,
+                          "Utiliza auriculares para evitar acoples. ¿Activar micrófono?",
+                          "Micrófono",
+                          MessageBoxButtons.YesNo)!=DialogResult.Yes)
+                          return;
+                  }
+
+                  audio.ToggleMic();
+
+                  micButton.Text=audio.MicOn?"MIC ON":"MIC OFF";
+
+                  micButton.BackColor=audio.MicOn?green:red;
+
+                  micState.Text=audio.MicOn
+                      ?"Micrófono activo":"Micrófono apagado";
+              }
+
+              void Connect()
+              {
+                  if(radio.Active) return;
+
+                  Save();
+
+                  try
+                  {
+                      radio.Start(
+                          audio.Device,host.Text,
+                          (int)port.Value,mount.Text,
+                          user.Text,password.Text);
+                  }
+                  catch
+                  {
+                      notice="Revisa FFmpeg y datos de servidor";
+
+                      MessageBox.Show(this,
+                          "No se pudo iniciar. Instala FFmpeg y revisa el servidor.");
+                  }
+              }
+
+              string Clock(double seconds)
+                  => TimeSpan.FromSeconds(
+                      Math.Max(0,seconds)).ToString(@"mm\:ss");
+
+              void TickStudio()
+              {
+                  if(closing) return;
+
+                  Schedule();
+
+                  lock(audio.Sync)
+                  {
+                      for(int i=0;i<12;i++)
+                      {
+                          if(padTracks[i]?.Ended==true)
+                          {
+                              audio.Remove(padTracks[i]);
+                              padTracks[i]=null;
+                              UpdatePad(i);
+                          }
+                      }
+
+                      if(adRunning)
+                      {
+                          if(ad==null||ad.Ended) NextAd();
+                      }
+                      else if(current!=null&&!paused)
+                      {
+                          if(current.Ended)
+                          {
+                              if(next!=null) Promote();
+                              else if(pending) BeginAds(true);
+                              else StartSong(Successor());
+                          }
+                          else
+                          {
+                              if(next==null &&
+                                  current.Duration-current.Position
+                                      <=fade.Value &&
+                                  fade.Value>0 &&
+                                  !pending)
+                                  BeginMix();
+
+                              if(next!=null)
+                              {
+                                  double fraction=Math.Clamp(
+                                      next.Position/
+                                      Math.Max(1,fade.Value),0,1);
+
+                                  current.Gain=MusicGain()*
+                                      (float)(1-fraction);
+
+                                  next.Gain=MusicGain()*(float)fraction;
+
+                                  if(fraction>=1) Promote();
+                              }
+                              else current.Gain=MusicGain();
+                          }
+                      }
+
+                      deckA.Text=adRunning
+                          ? "DECK A | PUBLICIDAD"
+                          : current==null
+                              ? "DECK A | Detenido"
+                              : "DECK A | "+currentSong+
+                                "\n"+Clock(current.Position)+
+                                " / "+Clock(current.Duration)+
+                                (paused?" | PAUSA":"");
+
+                      deckB.Text="DECK B | "+
+                          (nextSong??Successor())?.ToString();
+
+                      if(next!=null)
+                          deckB.Text+="\nEN MEZCLA";
+
+                      meter.Value=Math.Clamp(
+                          (int)(audio.Peak*100),0,100);
+                  }
+
+                  status.Text=radio.Status;
+
+                  status.ForeColor=radio.Active
+                      ? Color.LightGreen : Color.OrangeRed;
+
+                  musicLevel.Text="Música "+
+                      (int)(MusicGain()*100)+"%";
+
+                  adStatus.Text=(
+                      adRunning ? "PUBLICIDAD EN CURSO" :
+                      pending ? "TANDA EN ESPERA" :
+                      NextAdTime())+
+                      " | "+commercials.Count+" cuñas | "+notice;
+              }
+
+              protected override void OnFormClosing(
+                  FormClosingEventArgs e)
+              {
+                  closing=true;
+                  timer.Stop();
+
+                  Save();
+
+                  radio.Dispose();
+
+                  StopAll();
+
+                  audio.Dispose();
+
+                  base.OnFormClosing(e);
+              }
+          }
+          '@ | Set-Content pc/Program.cs -Encoding UTF8
+
+      - name: Compilar Windows 11
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o "$PWD/publish"
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Crear instalador EXE
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force installer | Out-Null
+
+          @'
+          [Setup]
+          AppName=Diciembre Studio PRO PC
+          AppVersion=1.0
+          AppPublisher=Diciembre Stereo
+          DefaultDirName={localappdata}\Programs\DiciembreStudio
+          DefaultGroupName=Diciembre Studio
+          OutputDir=installer
+          OutputBaseFilename=Diciembre-Studio-PRO-PC-1.0-Setup
+          Compression=lzma2
+          SolidCompression=yes
+          PrivilegesRequired=lowest
+          WizardStyle=modern
+          UninstallDisplayIcon={app}\DiciembreStudio.exe
+
+          [Languages]
+          Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
+
+          [Files]
+          Source: "publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{autoprograms}\Diciembre Studio PRO"; Filename: "{app}\DiciembreStudio.exe"
+          Name: "{autodesktop}\Diciembre Studio PRO"; Filename: "{app}\DiciembreStudio.exe"
+
+          [Run]
+          Filename: "{app}\DiciembreStudio.exe"; Description: "Abrir Diciembre Studio"; Flags: nowait postinstall skipifsilent
+          '@ | Set-Content setup.iss -Encoding UTF8
+
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+
+          if (!(Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+
+          & $iscc setup.iss
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.0
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable
+          path: publish/
+          if-no-files-found: error
 

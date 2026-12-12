@@ -1,10 +1,10 @@
-name: Diciembre Studio PRO PC 1.2
+name: Diciembre Studio PRO PC 1.2 Final
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - '.github/workflows/studio-pc-12.yml'
+      - '.github/workflows/studio-pc-12-fix.yml'
 
 permissions:
   contents: read
@@ -20,1131 +20,126 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Recuperar Studio PC 1.1
+      - name: Preparar Studio PC 1.2
         shell: pwsh
         run: |
-          function Invoke-OldStep($file,$start,$end) {
-            $lines = Get-Content $file
+          $ErrorActionPreference = "Stop"
+
+          function Get-Body($file,$start,$end) {
+            $lines = Get-Content $file -Encoding UTF8
+
             $a = 0..($lines.Length-1) |
               Where-Object {
                 $lines[$_].Trim() -eq $start
               } | Select-Object -First 1
+
             $b = 0..($lines.Length-1) |
               Where-Object {
                 $lines[$_].Trim() -eq $end
               } | Select-Object -First 1
 
             if ($null -eq $a -or $null -eq $b) {
-              throw "No se encontro el paso $start"
+              throw "Paso no encontrado: $start"
             }
 
-            $script = (
+            return (
               $lines[($a+3)..($b-1)] |
-              ForEach-Object { $_ -replace '^ {10}', '' }
+              ForEach-Object {
+                $_ -replace '^ {10}', ''
+              }
             ) -join "`n"
-
-            & ([scriptblock]::Create($script))
           }
 
-          $file = ".github/workflows/studio-pc-11.yml"
+          $file = ".github/workflows/studio-pc-12.yml"
 
-          Invoke-OldStep $file `
-            "- name: Recuperar Studio PC 1.0" `
-            "- name: Actualizar Studio PC 1.1"
+          $base = Get-Body $file `
+            "- name: Recuperar Studio PC 1.1" `
+            "- name: Actualizar Studio PC 1.2"
 
-          Invoke-OldStep $file `
-            "- name: Actualizar Studio PC 1.1" `
-            "- name: Compilar Studio PC 1.1"
+          & ([scriptblock]::Create($base))
 
-      - name: Actualizar Studio PC 1.2
-        shell: pwsh
-        run: |
-          @'
-          from pathlib import Path
+          $script = Get-Body $file `
+            "- name: Actualizar Studio PC 1.2" `
+            "- name: Compilar Studio PC 1.2"
 
-          p=Path("pc/Program.cs")
-          s=p.read_text(encoding="utf-8-sig")
+          $fix = @'
+          import re
 
           def patch(old,new):
               global s
-              if old not in s:
-                  raise RuntimeError("No encontrado: "+old)
-              s=s.replace(old,new,1)
 
-          def cut(start,end,replacement):
-              global s
-              a=s.index(start)
-              b=s.index(end,a)
-              s=s[:a]+replacement+s[b:]
+              start=0
+              end=len(s)
 
-          # VERSION
+              if old.startswith("if(adRunning)\n"):
+                  start=s.index("void TickStudio()")
+                  end=s.index(
+                      "protected override void OnFormClosing",
+                      start
+                  )
 
-          patch(
-              "DICIEMBRE STUDIO PRO PC 1.1",
-              "DICIEMBRE STUDIO PRO PC 1.2"
+              section=s[start:end]
+
+              if old in section:
+                  section=section.replace(old,new,1)
+                  s=s[:start]+section+s[end:]
+                  return
+
+              parts=re.split(r'(\s+)',old)
+
+              pattern=''.join(
+                  r'\s+' if part.isspace()
+                  else re.escape(part)
+                  for part in parts
+              )
+
+              matches=list(re.finditer(pattern,section))
+
+              if len(matches)==1:
+                  m=matches[0]
+
+                  section=(
+                      section[:m.start()]+
+                      new+
+                      section[m.end():]
+                  )
+
+                  s=s[:start]+section+s[end:]
+
+                  print("CORREGIDO:",old[:100])
+                  return
+
+              if len(matches)>1:
+                  raise RuntimeError(
+                      "Coincidencia multiple: "+old
+                  )
+
+              raise RuntimeError(
+                  "No encontrado: "+old
+              )
+
+          '@
+
+          if (!$script.Contains("# VERSION")) {
+            throw "No se encontro punto de actualizacion"
+          }
+
+          $script = $script.Replace(
+            "# VERSION",
+            $fix + "`n# VERSION"
           )
 
-          # CONFIGURACION
-
-          patch(
-              "public int Gain {get;set;} = 85;",
-              """public bool AutoDuck {get;set;} = true;
-              public bool SmartTrim {get;set;} = true;
-              public bool AutoReconnect {get;set;} = true;
-              public int DuckPercent {get;set;} = 25;
-              public int Gain {get;set;} = 85;"""
-          )
-
-          # CAMPOS DE STUDIO
-
-          patch(
-              "bool closing;",
-              """bool closing;
-
-              bool waPlaying;
-              DateTime waHold=DateTime.MinValue;
-
-              bool reconnectWanted;
-              DateTime reconnectAt=DateTime.MinValue;
-              DateTime stableSince=DateTime.MinValue;
-              int retryCount;
-
-              Label clockLabel,remainingLabel;
-              ProgressBar progressA,progressB;
-
-              TextBox searchBox;
-              ListBox historyList;
-
-              CancellationTokenSource searchCancel;
-
-              readonly Dictionary<string,TrimPoints> trimCache=
-                  new(StringComparer.OrdinalIgnoreCase);
-
-              readonly HashSet<string> analyzing=
-                  new(StringComparer.OrdinalIgnoreCase);
-
-              readonly SemaphoreSlim analyzerGate=new(1,1);
-
-              string HistoryFile =>
-                  Path.Combine(dataDir,"history.txt");
-
-              string adClockKey="";
-              string adClockText="";"""
-          )
-
-          # WHATSAPP: ATENUACION AUTOMATICA
-
-          patch(
-              "=> gain.Value/100f*(duck?0.25f:1f);",
-              """=> gain.Value/100f*
-                  ((duck||
-                  (config.AutoDuck&&WhatsAppAudio()))
-                  ?config.DuckPercent/100f:1f);
-
-              bool WhatsAppAudio()
-              {
-                  return waPlaying||
-                      DateTime.UtcNow<waHold;
-              }
-
-              void SetWhatsAppAudio(bool active)
-              {
-                  waPlaying=active;
-
-                  if(active)
-                      waHold=DateTime.UtcNow.AddMilliseconds(900);
-                  else
-                      waHold=DateTime.UtcNow.AddMilliseconds(650);
-              }"""
-          )
-
-          patch(
-              "Height = 45,",
-              "Height = 86,"
-          )
-
-          patch(
-              "page.Controls.Add(browser);",
-              """var autoVoice=new CheckBox
-                  {
-                      Text="Bajar musica automaticamente",
-                      Checked=config.AutoDuck,
-                      ForeColor=Color.White,
-                      Width=235
-                  };
-
-                  autoVoice.CheckedChanged+=(_,_)=>{
-                      config.AutoDuck=autoVoice.Checked;
-                      Save();
-                  };
-
-                  bar.Controls.Add(autoVoice);
-
-                  bar.Controls.Add(LabelFor("Fondo %"));
-
-                  var duckValue=new NumericUpDown
-                  {
-                      Minimum=5,
-                      Maximum=60,
-                      Width=60,
-                      Value=Math.Clamp(config.DuckPercent,5,60)
-                  };
-
-                  duckValue.ValueChanged+=(_,_)=>{
-                      config.DuckPercent=(int)duckValue.Value;
-                      Save();
-                  };
-
-                  bar.Controls.Add(duckValue);
-
-                  page.Controls.Add(browser);"""
-          )
-
-          patch(
-              "if(!closing) browser.Source = new Uri(url);",
-              """if(!closing)
-                  {
-                      var core=browser.CoreWebView2;
-
-                      core.IsDocumentPlayingAudioChanged+=(_,_)=>{
-                          if(closing)return;
-
-                          SetWhatsAppAudio(
-                              core.IsDocumentPlayingAudio&&
-                              !core.IsMuted);
-                      };
-
-                      core.NavigationStarting+=(_,_)=>{
-                          SetWhatsAppAudio(false);
-                      };
-
-                      core.ProcessFailed+=(_,_)=>{
-                          SetWhatsAppAudio(false);
-                      };
-
-                      browser.Source=new Uri(url);
-                  }"""
-          )
-
-          patch(
-              'musicLevel.Text="Música "+',
-              'musicLevel.Text=(config.AutoDuck&&WhatsAppAudio()?"WA FONDO ":"Música ")+'
-          )
-
-          # SILENCIOS: ANALISIS LIMITADO
-
-          patch(
-              "class Track : IDisposable",
-              """sealed class TrimPoints
-              {
-                  public double Start;
-                  public double End;
-              }
-
-              static class SilenceAnalysis
-              {
-                  static bool Audible(float[] buffer,int count)
-                  {
-                      double energy=0;
-                      float peak=0;
-
-                      for(int i=0;i<count;i++)
-                      {
-                          float x=Math.Abs(buffer[i]);
-
-                          peak=Math.Max(peak,x);
-                          energy+=x*x;
-                      }
-
-                      double rms=Math.Sqrt(
-                          energy/Math.Max(1,count));
-
-                      return rms>=0.00398||peak>=0.0158;
-                  }
-
-                  public static TrimPoints Scan(string path)
-                  {
-                      using var reader=new AudioFileReader(path);
-
-                      double total=reader.TotalTime.TotalSeconds;
-
-                      var result=new TrimPoints
-                      {
-                          Start=0,
-                          End=total
-                      };
-
-                      if(total<12)return result;
-
-                      int channels=reader.WaveFormat.Channels;
-
-                      int size=Math.Max(channels,
-                          reader.WaveFormat.SampleRate/20*channels);
-
-                      var buffer=new float[size];
-
-                      double first=-1;
-
-                      while(reader.CurrentTime.TotalSeconds<20)
-                      {
-                          double position=
-                              reader.CurrentTime.TotalSeconds;
-
-                          int n=reader.Read(buffer,0,buffer.Length);
-
-                          if(n<=0)break;
-
-                          if(Audible(buffer,n))
-                          {
-                              first=position;
-                              break;
-                          }
-                      }
-
-                      if(first>=0.7)
-                          result.Start=Math.Max(0,first-0.20);
-
-                      reader.CurrentTime=TimeSpan.FromSeconds(
-                          Math.Max(0,total-30));
-
-                      double last=-1;
-
-                      while(true)
-                      {
-                          int n=reader.Read(buffer,0,buffer.Length);
-
-                          if(n<=0)break;
-
-                          if(Audible(buffer,n))
-                              last=reader.CurrentTime.TotalSeconds;
-                      }
-
-                      if(last>0&&total-last>=0.85)
-                          result.End=Math.Min(total,last+0.35);
-
-                      if(result.End-result.Start<10)
-                      {
-                          result.Start=0;
-                          result.End=total;
-                      }
-
-                      return result;
-                  }
-              }
-
-              class Track : IDisposable"""
-          )
-
-          patch(
-              "public Track(string path)",
-              "public Track(string path,double start=0)"
-          )
-
-          patch(
-              "Source = Reader;",
-              """if(start>0&&start<Reader.TotalTime.TotalSeconds-5)
-                          Reader.CurrentTime=TimeSpan.FromSeconds(start);
-
-                      Source = Reader;"""
-          )
-
-          patch(
-              "public Track Add(string path)",
-              "public Track Add(string path,double start=0)"
-          )
-
-          patch(
-              "var t = new Track(path);",
-              "var t = new Track(path,start);"
-          )
-
-          patch(
-              "float MusicGain()",
-              """async void AnalyzeSong(Song song)
-              {
-                  if(!config.SmartTrim||song==null)return;
-
-                  string path=song.Path;
-
-                  if(trimCache.ContainsKey(path)||
-                      !analyzing.Add(path))return;
-
-                  await analyzerGate.WaitAsync();
-
-                  try
-                  {
-                      var points=await Task.Run(
-                          ()=>SilenceAnalysis.Scan(path));
-
-                      if(!closing)
-                          trimCache[path]=points;
-                  }
-                  catch
-                  {
-                      trimCache[path]=new TrimPoints();
-                  }
-                  finally
-                  {
-                      analyzing.Remove(path);
-                      analyzerGate.Release();
-                  }
-              }
-
-              double StartAt(string path)
-              {
-                  if(config.SmartTrim&&
-                      trimCache.TryGetValue(path,out var points))
-                      return Math.Max(0,points.Start);
-
-                  return 0;
-              }
-
-              double EndAt(Track track,Song song)
-              {
-                  if(track==null)return 0;
-
-                  if(config.SmartTrim&&song!=null&&
-                      trimCache.TryGetValue(
-                          song.Path,out var points)&&
-                      points.End>10)
-                      return Math.Min(track.Duration,points.End);
-
-                  return track.Duration;
-              }
-
-              float MusicGain()"""
-          )
-
-          patch(
-              "current=audio.Add(currentSong.Path);",
-              """current=audio.Add(
-                                  currentSong.Path,
-                                  StartAt(currentSong.Path));"""
-          )
-
-          patch(
-              "next=audio.Add(candidate.Path);",
-              """next=audio.Add(
-                          candidate.Path,
-                          StartAt(candidate.Path));"""
-          )
-
-          # MEJOR CROSSFADE
-
-          patch(
-              "if(next!=null||pending||",
-              "if(next!=null||(pending&&!WhatsAppAudio())||"
-          )
-
-          patch(
-              "next.Gain=0;",
-              """next.Gain=0;
-                      mixBegin=next.Position;
-                      mixSeconds=Math.Max(0.10,
-                          Math.Min(fade.Value,
-                          EndAt(current,currentSong)-current.Position));"""
-          )
-
-          patch(
-              "bool closing;",
-              """bool closing;
-              double mixBegin=0;
-              double mixSeconds=1;"""
-          )
-
-          cut(
-              "else if(current!=null&&!paused)",
-              "deckA.Text=adRunning",
-              """else if(current!=null&&!paused)
-                      {
-                          double end=EndAt(current,currentSong);
-
-                          double remaining=end-current.Position;
-
-                          bool finished=current.Ended||
-                              (end<current.Duration-0.25&&
-                               remaining<=0);
-
-                          if(finished)
-                          {
-                              if(next!=null)
-                                  Promote();
-                              else if(pending&&!WhatsAppAudio())
-                                  BeginAds(true);
-                              else
-                                  StartSong(Successor());
-                          }
-                          else
-                          {
-                              if(next==null&&
-                                  remaining<=fade.Value&&
-                                  fade.Value>0&&
-                                  (!pending||WhatsAppAudio()))
-                                  BeginMix();
-
-                              if(next!=null)
-                              {
-                                  double fraction=Math.Clamp(
-                                      (next.Position-mixBegin)/
-                                      mixSeconds,0,1);
-
-                                  current.Gain=MusicGain()*
-                                      (float)Math.Cos(fraction*Math.PI/2);
-
-                                  next.Gain=MusicGain()*
-                                      (float)Math.Sin(fraction*Math.PI/2);
-
-                                  if(fraction>=1)Promote();
-                              }
-                              else
-                                  current.Gain=MusicGain();
-                          }
-                      }
-
-                      UpdateDeckMeters();
-
-                      """
-          )
-
-          # EVITAR COMERCIALES DURANTE WHATSAPP
-
-          patch(
-              "else BeginAds(false);",
-              """else if(WhatsAppAudio())
-                  {
-                      pending=true;
-                      notice="Tanda en espera: audio de WhatsApp";
-                  }
-                  else BeginAds(false);"""
-          )
-
-          patch(
-              "if(pending)\n",
-              "if(pending&&!WhatsAppAudio())\n"
-          )
-
-          patch(
-              "if(adRunning)\n                      {",
-              """if(pending&&current==null&&
-                          !adRunning&&!WhatsAppAudio())
-                          BeginAds(false);
-
-                      if(adRunning)
-                      {"""
-          )
-
-          # BARRAS DE PROGRESO Y RELOJ
-
-          patch(
-              "new RowStyle(SizeType.Absolute,155)",
-              "new RowStyle(SizeType.Absolute,190)"
-          )
-
-          patch(
-              "new RowStyle(SizeType.Absolute,58)",
-              "new RowStyle(SizeType.Absolute,90)"
-          )
-
-          patch(
-              "top.Controls.Add(deckA,0,0);",
-              """var deckPanelA=new TableLayoutPanel
-                  {
-                      Dock=DockStyle.Fill,
-                      RowCount=3,
-                      ColumnCount=1
-                  };
-
-                  deckPanelA.RowStyles.Add(
-                      new RowStyle(SizeType.Percent,100));
-
-                  deckPanelA.RowStyles.Add(
-                      new RowStyle(SizeType.Absolute,16));
-
-                  deckPanelA.RowStyles.Add(
-                      new RowStyle(SizeType.Absolute,23));
-
-                  deckA.Dock=DockStyle.Fill;
-                  deckA.AutoSize=false;
-                  deckA.AutoEllipsis=true;
-
-                  progressA=new ProgressBar
-                  {
-                      Dock=DockStyle.Fill,
-                      Maximum=1000
-                  };
-
-                  remainingLabel=LabelFor("Restan 00:00",10);
-                  remainingLabel.ForeColor=gold;
-
-                  deckPanelA.Controls.Add(deckA,0,0);
-                  deckPanelA.Controls.Add(progressA,0,1);
-                  deckPanelA.Controls.Add(remainingLabel,0,2);
-
-                  top.Controls.Add(deckPanelA,0,0);"""
-          )
-
-          patch(
-              "top.Controls.Add(deckB,1,0);",
-              """var deckPanelB=new TableLayoutPanel
-                  {
-                      Dock=DockStyle.Fill,
-                      RowCount=2,
-                      ColumnCount=1
-                  };
-
-                  deckPanelB.RowStyles.Add(
-                      new RowStyle(SizeType.Percent,100));
-
-                  deckPanelB.RowStyles.Add(
-                      new RowStyle(SizeType.Absolute,16));
-
-                  deckB.Dock=DockStyle.Fill;
-                  deckB.AutoSize=false;
-                  deckB.AutoEllipsis=true;
-
-                  progressB=new ProgressBar
-                  {
-                      Dock=DockStyle.Fill,
-                      Maximum=1000
-                  };
-
-                  deckPanelB.Controls.Add(deckB,0,0);
-                  deckPanelB.Controls.Add(progressB,0,1);
-
-                  top.Controls.Add(deckPanelB,1,0);"""
-          )
-
-          patch(
-              'Btn(mix,"TANDA AHORA",RequestAds,green,135);',
-              """Btn(mix,"TANDA AHORA",RequestAds,green,135);
-
-                  var smart=new CheckBox
-                  {
-                      Text="Eliminar silencios",
-                      Checked=config.SmartTrim,
-                      ForeColor=Color.White,
-                      Width=160
-                  };
-
-                  smart.CheckedChanged+=(_,_)=>{
-                      config.SmartTrim=smart.Checked;
-                      Save();
-                  };
-
-                  mix.Controls.Add(smart);"""
-          )
-
-          patch(
-              "root.Controls.Add(adStatus,0,3);",
-              """var footer=new TableLayoutPanel
-                  {
-                      Dock=DockStyle.Fill,
-                      ColumnCount=2,
-                      RowCount=1,
-                      BackColor=panel
-                  };
-
-                  footer.ColumnStyles.Add(
-                      new ColumnStyle(SizeType.Percent,100));
-
-                  footer.ColumnStyles.Add(
-                      new ColumnStyle(SizeType.Absolute,115));
-
-                  adStatus.AutoSize=false;
-                  adStatus.AutoEllipsis=true;
-                  adStatus.Dock=DockStyle.Fill;
-
-                  clockLabel=LabelFor("00:00:00",15);
-                  clockLabel.ForeColor=gold;
-                  clockLabel.Dock=DockStyle.Fill;
-
-                  footer.Controls.Add(adStatus,0,0);
-                  footer.Controls.Add(clockLabel,1,0);
-
-                  root.Controls.Add(footer,0,3);"""
-          )
-
-          patch(
-              "void TickStudio()",
-              """void UpdateDeckMeters()
-              {
-                  Track a=adRunning?ad:current;
-
-                  double total=adRunning
-                      ?a?.Duration??0
-                      :EndAt(current,currentSong);
-
-                  double position=a?.Position??0;
-
-                  progressA.Value=total>0
-                      ?Math.Clamp((int)(position/total*1000),0,1000)
-                      :0;
-
-                  remainingLabel.Text=
-                      "Restan "+Clock(
-                          Math.Max(0,total-position));
-
-                  progressB.Value=next!=null&&next.Duration>0
-                      ?Math.Clamp(
-                          (int)(next.Position/next.Duration*1000),
-                          0,1000)
-                      :0;
-
-                  clockLabel.Text=DateTime.Now.ToString("HH:mm:ss");
-              }
-
-              void TickStudio()"""
-          )
-
-          patch(
-              "Schedule();",
-              """Schedule();
-
-                  AnalyzeSong(currentSong);
-                  AnalyzeSong(nextSong??Successor());
-
-                  CheckReconnect();"""
-          )
-
-          patch(
-              'deckB.Text+="\\nEN MEZCLA";',
-              """deckB.Text+="\\\\nEN MEZCLA "+
-                          Clock(next.Position)+" / "+
-                          Clock(next.Duration);"""
-          )
-
-          # BUSCADOR POR CARPETAS
-
-          patch(
-              "folderLabel=LabelFor(",
-              """searchBox=new TextBox
-                  {
-                      Width=205,
-                      PlaceholderText="Artista o cancion"
-                  };
-
-                  top.Controls.Add(searchBox);
-
-                  Btn(top,"BUSCAR",
-                      SearchMusic,green,85);
-
-                  searchBox.KeyDown+=(_,e)=>{
-                      if(e.KeyCode==Keys.Enter)
-                      {
-                          e.SuppressKeyPress=true;
-                          SearchMusic();
-                      }
-                  };
-
-                  folderLabel=LabelFor("""
-          )
-
-          patch(
-              """layout.RowStyles.Add(
-                      new RowStyle(SizeType.Absolute,85));""",
-              """layout.RowStyles.Add(
-                      new RowStyle(SizeType.Absolute,110));"""
-          )
-
-          patch(
-              "void LoadFolder(string path)",
-              """async void SearchMusic()
-              {
-                  string term=searchBox.Text.Trim();
-
-                  if(term.Length==0)
-                  {
-                      if(Directory.Exists(folderPath))
-                          LoadFolder(folderPath);
-
-                      return;
-                  }
-
-                  if(!Directory.Exists(folderRoot))
-                  {
-                      notice="Selecciona primero la carpeta raiz";
-                      return;
-                  }
-
-                  searchCancel?.Cancel();
-                  searchCancel=new CancellationTokenSource();
-
-                  var token=searchCancel.Token;
-                  string rootPath=folderRoot;
-
-                  folderLabel.Text="Buscando: "+term;
-
-                  try
-                  {
-                      string[] matches=await Task.Run(()=>{
-                          var options=new EnumerationOptions
-                          {
-                              RecurseSubdirectories=true,
-                              IgnoreInaccessible=true,
-                              AttributesToSkip=FileAttributes.ReparsePoint
-                          };
-
-                          var found=new List<string>();
-
-                          foreach(string file in
-                              Directory.EnumerateFiles(
-                                  rootPath,"*",options))
-                          {
-                              token.ThrowIfCancellationRequested();
-
-                              if(IsAudio(file)&&
-                                  Path.GetFileName(file).Contains(
-                                      term,
-                                      StringComparison.OrdinalIgnoreCase))
-                              {
-                                  found.Add(file);
-
-                                  if(found.Count>=5000)
-                                      break;
-                              }
-                          }
-
-                          return found.OrderBy(
-                              x=>Path.GetFileName(x)).ToArray();
-
-                      },token);
-
-                      if(closing||token.IsCancellationRequested)return;
-
-                      folderList.BeginUpdate();
-
-                      try
-                      {
-                          folderList.Items.Clear();
-
-                          foreach(string file in matches)
-                              folderList.Items.Add(
-                                  new FolderItem(file,false));
-                      }
-                      finally
-                      {
-                          folderList.EndUpdate();
-                      }
-
-                      folderLabel.Text=
-                          matches.Length+" resultados: "+term;
-
-                  }
-                  catch(OperationCanceledException){}
-                  catch(Exception e)
-                  {
-                      if(!closing)
-                          notice="Error de busqueda: "+e.Message;
-                  }
-              }
-
-              void LoadFolder(string path)"""
-          )
-
-          patch(
-              "void LoadFolder(string path)\n              {",
-              """void LoadFolder(string path)
-              {
-                  searchCancel?.Cancel();"""
-          )
-
-          # HISTORIAL MUSICAL
-
-          patch(
-              'var connection = new TabPage("Servidor");',
-              """var connection = new TabPage("Servidor");
-                  var history = new TabPage("Historial");"""
-          )
-
-          patch(
-              "new[]{wa,folders,ads,connection}",
-              "new[]{wa,folders,ads,connection,history}"
-          )
-
-          patch(
-              "BuildConnection(connection);",
-              """BuildConnection(connection);
-                  BuildHistory(history);"""
-          )
-
-          patch(
-              "void BuildConnection(TabPage page)",
-              """void BuildHistory(TabPage page)
-              {
-                  historyList=NewList();
-
-                  var bar=new FlowLayoutPanel
-                  {
-                      Dock=DockStyle.Top,
-                      Height=45,
-                      BackColor=panel
-                  };
-
-                  Btn(bar,"ABRIR HISTORIAL",()=>{
-                      if(!File.Exists(HistoryFile))
-                          File.WriteAllText(HistoryFile,"");
-
-                      Process.Start(new ProcessStartInfo(
-                          HistoryFile){UseShellExecute=true});
-
-                  },blue,145);
-
-                  page.Controls.Add(historyList);
-                  page.Controls.Add(bar);
-
-                  bar.BringToFront();
-
-                  try
-                  {
-                      if(File.Exists(HistoryFile))
-                          foreach(string line in File.ReadLines(
-                              HistoryFile).TakeLast(500).Reverse())
-                              historyList.Items.Add(line);
-                  }
-                  catch{}
-              }
-
-              void RecordSong(Song song)
-              {
-                  if(song==null)return;
-
-                  string line=DateTime.Now.ToString(
-                      "yyyy-MM-dd HH:mm:ss")+
-                      " | "+(radio.Active?"STREAM":"LOCAL")+
-                      " | "+song.ToString();
-
-                  try
-                  {
-                      File.AppendAllText(
-                          HistoryFile,line+Environment.NewLine);
-
-                      historyList?.Items.Insert(0,line);
-
-                      if(historyList!=null&&
-                          historyList.Items.Count>500)
-                          historyList.Items.RemoveAt(500);
-                  }
-                  catch{}
-              }
-
-              void BuildConnection(TabPage page)"""
-          )
-
-          patch(
-              "if(current==null) currentSong=null;",
-              """if(current==null) currentSong=null;
-                      else RecordSong(currentSong);"""
-          )
-
-          patch(
-              "currentSong=nextSong;",
-              """currentSong=nextSong;
-                  RecordSong(currentSong);"""
-          )
-
-          # RECONEXION AUTOMATICA
-
-          s=s.replace(
-              '()=>radio.Stop()',
-              'DisconnectRadio'
-          )
-
-          patch(
-              'Btn(p,"CONECTAR",Connect,green,180);',
-              """var reconnect=new CheckBox
-                  {
-                      Text="Reconexion automatica",
-                      Checked=config.AutoReconnect,
-                      ForeColor=Color.White,
-                      Width=220
-                  };
-
-                  reconnect.CheckedChanged+=(_,_)=>{
-                      config.AutoReconnect=reconnect.Checked;
-
-                      if(reconnect.Checked&&radio.Active)
-                          reconnectWanted=true;
-
-                      Save();
-                  };
-
-                  p.Controls.Add(reconnect);
-
-                  Btn(p,"CONECTAR",Connect,green,180);"""
-          )
-
-          cut(
-              "void Connect()",
-              "string Clock(double seconds)",
-              """void DisconnectRadio()
-              {
-                  reconnectWanted=false;
-                  retryCount=0;
-                  radio.Stop();
-              }
-
-              void StartRadio()
-              {
-                  radio.Start(
-                      audio.Device,host.Text,
-                      (int)port.Value,mount.Text,
-                      user.Text,password.Text);
-
-                  reconnectAt=DateTime.UtcNow.AddSeconds(15);
-                  stableSince=DateTime.UtcNow;
-              }
-
-              void Connect()
-              {
-                  if(radio.Active)return;
-
-                  Save();
-
-                  retryCount=0;
-                  reconnectWanted=false;
-
-                  try
-                  {
-                      StartRadio();
-                      reconnectWanted=true;
-                  }
-                  catch(Exception e)
-                  {
-                      notice="No se pudo iniciar la transmision";
-
-                      MessageBox.Show(
-                          this,e.Message,
-                          "Revisa FFmpeg y servidor");
-                  }
-              }
-
-              void CheckReconnect()
-              {
-                  if(!reconnectWanted||
-                      !config.AutoReconnect)return;
-
-                  DateTime now=DateTime.UtcNow;
-
-                  if(radio.Active)
-                  {
-                      if(now-stableSince>
-                          TimeSpan.FromSeconds(60))
-                          retryCount=0;
-
-                      reconnectAt=now.AddSeconds(15);
-                      return;
-                  }
-
-                  if(now<reconnectAt)return;
-
-                  if(retryCount>=5)
-                  {
-                      reconnectWanted=false;
-                      notice="Sin conexion: revisa el servidor";
-                      return;
-                  }
-
-                  retryCount++;
-
-                  try
-                  {
-                      StartRadio();
-
-                      notice="Reconectando "+retryCount+"/5";
-                  }
-                  catch
-                  {
-                      reconnectAt=now.AddSeconds(20);
-
-                      notice="Reintento "+retryCount+"/5 fallido";
-                  }
-              }
-
-              """
-          )
-
-          patch(
-              "if(!string.IsNullOrEmpty(e.Data))",
-              """if(ReferenceEquals(process,current)&&
-                          !string.IsNullOrEmpty(e.Data))"""
-          )
-
-          patch(
-              "if(!token.IsCancellationRequested)\n                              {",
-              """if(!token.IsCancellationRequested&&
-                                  ReferenceEquals(process,current))
-                              {"""
-          )
-
-          # PROXIMA TANDA: EVITAR CALCULOS REPETIDOS
-
-          cut(
-              "string NextAdTime()",
-              "void AssignPad(int n)",
-              """string NextAdTime()
-              {
-                  if(!automatic.Checked)return "Automatico OFF";
-
-                  DateTime now=DateTime.Now;
-
-                  string key=now.ToString("yyyyMMddHHmm")+
-                      "|"+Minutes(startTime.Value)+
-                      "|"+Minutes(endTime.Value)+
-                      "|"+interval.Value;
-
-                  if(key==adClockKey)return adClockText;
-
-                  adClockKey=key;
-                  adClockText="Sin horario";
-
-                  for(int i=1;i<=1440;i++)
-                  {
-                      var time=now.AddMinutes(i);
-
-                      if(Due(Minutes(time)))
-                      {
-                          adClockText="Proxima "+time.ToString("HH:mm");
-                          break;
-                      }
-                  }
-
-                  return adClockText;
-              }
-
-              """
-          )
-
-          # CIERRE SEGURO
-
-          patch(
-              "closing=true;",
-              """closing=true;
-                  reconnectWanted=false;
-                  searchCancel?.Cancel();"""
-          )
-
-          p.write_text(s,encoding="utf-8")
-
-          p=Path("pc/DiciembreStudio.csproj")
-          s=p.read_text(encoding="utf-8-sig")
-
-          s=s.replace(
-              "<Version>1.1.0</Version>",
-              "<Version>1.2.0</Version>"
-          )
-
-          p.write_text(s,encoding="utf-8")
-
-          print("Studio PC 1.2 preparado correctamente")
-          '@ | Set-Content patch_pc12.py -Encoding UTF8
-
-          python patch_pc12.py
+          & ([scriptblock]::Create($script))
 
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
 
-      - name: Compilar Studio PC 1.2
+          if (!(Test-Path "pc/Program.cs")) {
+            throw "No se genero Program.cs"
+          }
+
+      - name: Compilar Studio PC
         shell: pwsh
         run: |
           dotnet publish pc/DiciembreStudio.csproj `
@@ -1157,45 +152,48 @@ jobs:
             exit $LASTEXITCODE
           }
 
-      - name: Crear instalador PC 1.2
+      - name: Crear instalador
         shell: pwsh
         run: |
-          $lines = Get-Content ".github/workflows/studio-pc-11.yml"
+          $lines = Get-Content `
+            ".github/workflows/studio-pc-12.yml" `
+            -Encoding UTF8
 
           $a = 0..($lines.Length-1) |
             Where-Object {
-              $lines[$_].Trim() -eq "- name: Crear instalador PC 1.1"
+              $lines[$_].Trim() -eq `
+                "- name: Crear instalador PC 1.2"
             } | Select-Object -First 1
 
           $b = 0..($lines.Length-1) |
             Where-Object {
-              $lines[$_].Trim() -eq "- name: Subir instalador PC 1.1"
+              $lines[$_].Trim() -eq `
+                "- name: Subir instalador PC 1.2"
             } | Select-Object -First 1
 
           if ($null -eq $a -or $null -eq $b) {
-            throw "No se encontro el instalador anterior"
+            throw "Instalador no encontrado"
           }
 
           $script = (
             $lines[($a+3)..($b-1)] |
-            ForEach-Object { $_ -replace '^ {10}', '' }
+            ForEach-Object {
+              $_ -replace '^ {10}', ''
+            }
           ) -join "`n"
-
-          $script = $script.Replace("1.1","1.2")
 
           & ([scriptblock]::Create($script))
 
-      - name: Subir instalador PC 1.2
+      - name: Subir instalador
         uses: actions/upload-artifact@v4
         with:
-          name: Diciembre-Studio-PRO-PC-1.2
+          name: Diciembre-Studio-PRO-PC-1.2-Final
           path: installer/*.exe
           if-no-files-found: error
 
       - name: Subir version portable
         uses: actions/upload-artifact@v4
         with:
-          name: Diciembre-Studio-PC-Portable-1.2
+          name: Diciembre-Studio-PC-Portable-1.2-Final
           path: publish/
           if-no-files-found: error
-

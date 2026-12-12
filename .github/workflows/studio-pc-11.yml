@@ -1,1 +1,530 @@
+name: Diciembre Studio PRO PC 1.1
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-11.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar Studio PC 1.0
+        shell: pwsh
+        run: |
+          $lines = Get-Content ".github/workflows/studio-pc.yml"
+
+          $a = 0..($lines.Length-1) |
+            Where-Object {
+              $lines[$_].Trim() -eq "- name: Crear Diciembre Studio PC"
+            } | Select-Object -First 1
+
+          $b = 0..($lines.Length-1) |
+            Where-Object {
+              $lines[$_].Trim() -eq "- name: Compilar Windows 11"
+            } | Select-Object -First 1
+
+          if ($null -eq $a -or $null -eq $b) {
+            throw "No se encontro Studio PC 1.0"
+          }
+
+          $script = (
+            $lines[($a+3)..($b-1)] |
+            ForEach-Object { $_ -replace '^ {10}', '' }
+          ) -join "`n"
+
+          & ([scriptblock]::Create($script))
+
+      - name: Actualizar Studio PC 1.1
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import re
+
+          p = Path("pc/Program.cs")
+          s = p.read_text(encoding="utf-8-sig")
+
+          def patch(old,new):
+              global s
+              if old not in s:
+                  raise RuntimeError("No encontrado: "+old)
+              s=s.replace(old,new,1)
+
+          def cut(start,end,replacement=""):
+              global s
+              a=s.index(start)
+              b=s.index(end,a)
+              s=s[:a]+replacement+s[b:]
+
+          # IDENTIDAD
+
+          patch(
+              'DICIEMBRE STUDIO PRO PC 1.0',
+              'DICIEMBRE STUDIO PRO PC 1.1'
+          )
+
+          # ELIMINAR MICROFONO DEL MOTOR
+
+          cut(
+              'WaveInEvent mic;',
+              'float[] scratch'
+          )
+
+          patch(
+              'public bool MicOn => mic != null;',
+              ''
+          )
+
+          cut(
+              'public void ToggleMic()',
+              'public int Read(float[] buffer'
+          )
+
+          cut(
+              'if(micSource != null)',
+              'float peak = 0;'
+          )
+
+          patch('StopMic();','')
+
+          # SALIDA DE AUDIO PCM 16 BITS
+
+          patch(
+              'Device,AudioClientShareMode.Shared,true,100',
+              'Device,AudioClientShareMode.Shared,false,200'
+          )
+
+          patch(
+              'output.Init(this.ToWaveProvider());',
+              'output.Init(new SampleToWaveProvider16(this));'
+          )
+
+          # ELIMINAR MICROFONO DE LA INTERFAZ
+
+          patch('Label musicLevel,micState;','Label musicLevel;')
+
+          patch('Button micButton;','')
+
+          cut(
+              'micButton = Btn(mix',
+              'meter = new ProgressBar'
+          )
+
+          cut(
+              'void ToggleMic()',
+              'void Connect()'
+          )
+
+          # GUARDAR CARPETA RAIZ
+
+          patch(
+              'public int Gain {get;set;} = 85;',
+              '''public string MusicRoot {get;set;} = "";
+              public int Gain {get;set;} = 85;'''
+          )
+
+          patch(
+              'ListBox musicList,adList;',
+              '''ListBox musicList,adList,folderList;
+              Label folderLabel;
+              string folderRoot="";
+              string folderPath="";'''
+          )
+
+          patch(
+              'config.Music = songs.Select(s=>s.Path).ToList();',
+              '''config.Music = songs.Select(s=>s.Path).ToList();
+                  config.MusicRoot = folderRoot;'''
+          )
+
+          # ELIMINAR YOUTUBE Y AGREGAR EXPLORADOR
+
+          patch(
+              'var yt = new TabPage("YouTube");',
+              'var folders = new TabPage("Carpetas");'
+          )
+
+          patch(
+              'new[]{wa,yt,ads,connection}',
+              'new[]{wa,folders,ads,connection}'
+          )
+
+          patch(
+              'AddWeb(yt,"https://www.youtube.com/","YouTube");',
+              'BuildFolders(folders);'
+          )
+
+          # BOTON REINICIAR Y SUBIR
+
+          patch(
+              'Btn(control,"REINICIAR",Restart,blue,95);',
+              '''Btn(control,"REINICIAR + SUBIR",Restart,blue,145);'''
+          )
+
+          # EXPLORADOR DE CARPETAS
+
+          patch(
+              'DateTimePicker TimePicker(int minutes)',
+              '''sealed class FolderItem
+              {
+                  public readonly string FullPath;
+                  public readonly bool IsFolder;
+
+                  public FolderItem(string path,bool folder)
+                  {
+                      FullPath=path;
+                      IsFolder=folder;
+                  }
+
+                  public override string ToString()
+                  {
+                      return (IsFolder?"[CARPETA]  ":"")+
+                          Path.GetFileName(FullPath);
+                  }
+              }
+
+              bool IsAudio(string path)
+              {
+                  string ext=Path.GetExtension(path).ToLowerInvariant();
+
+                  return ext==".mp3"||
+                      ext==".wav"||
+                      ext==".m4a"||
+                      ext==".aac"||
+                      ext==".wma"||
+                      ext==".flac";
+              }
+
+              void BuildFolders(TabPage page)
+              {
+                  var layout=new TableLayoutPanel
+                  {
+                      Dock=DockStyle.Fill,
+                      ColumnCount=1,
+                      RowCount=4,
+                      BackColor=dark
+                  };
+
+                  layout.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,85));
+
+                  layout.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,30));
+
+                  layout.RowStyles.Add(
+                      new RowStyle(SizeType.Percent,100));
+
+                  layout.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,70));
+
+                  page.Controls.Add(layout);
+
+                  var top=Flow();
+
+                  Btn(top,"CARPETA RAIZ",
+                      ChooseFolderRoot,green,135);
+
+                  Btn(top,"SUBIR CARPETA",
+                      FolderUp,blue,135);
+
+                  Btn(top,"RECARGAR",()=>{
+                      if(!string.IsNullOrEmpty(folderPath))
+                          LoadFolder(folderPath);
+                  },blue,110);
+
+                  layout.Controls.Add(top,0,0);
+
+                  folderLabel=LabelFor(
+                      "Selecciona una carpeta musical",10);
+
+                  folderLabel.AutoSize=false;
+                  folderLabel.AutoEllipsis=true;
+                  folderLabel.Dock=DockStyle.Fill;
+
+                  layout.Controls.Add(folderLabel,0,1);
+
+                  folderList=NewList();
+
+                  folderList.SelectionMode=
+                      SelectionMode.MultiExtended;
+
+                  folderList.DoubleClick+=(_,_)=>{
+                      OpenFolderItem();
+                  };
+
+                  layout.Controls.Add(folderList,0,2);
+
+                  var bottom=Flow();
+
+                  Btn(bottom,"AGREGAR SELECCION",
+                      AddFolderSelection,green,165);
+
+                  Btn(bottom,"AGREGAR CARPETA",
+                      AddAllFolderMusic,blue,165);
+
+                  layout.Controls.Add(bottom,0,3);
+
+                  folderRoot=config.MusicRoot??"";
+
+                  if(Directory.Exists(folderRoot))
+                      LoadFolder(folderRoot);
+              }
+
+              void ChooseFolderRoot()
+              {
+                  using var dialog=new FolderBrowserDialog
+                  {
+                      Description="Selecciona la carpeta raiz de musica",
+                      ShowNewFolderButton=false,
+                      SelectedPath=Directory.Exists(folderRoot)
+                          ?folderRoot
+                          :Environment.GetFolderPath(
+                              Environment.SpecialFolder.MyMusic)
+                  };
+
+                  if(dialog.ShowDialog(this)!=DialogResult.OK)
+                      return;
+
+                  folderRoot=dialog.SelectedPath;
+
+                  LoadFolder(folderRoot);
+
+                  Save();
+              }
+
+              void LoadFolder(string path)
+              {
+                  try
+                  {
+                      string[] dirs=Directory
+                          .EnumerateDirectories(path)
+                          .OrderBy(x=>x,StringComparer.CurrentCultureIgnoreCase)
+                          .ToArray();
+
+                      string[] files=Directory
+                          .EnumerateFiles(path)
+                          .Where(IsAudio)
+                          .OrderBy(x=>x,StringComparer.CurrentCultureIgnoreCase)
+                          .ToArray();
+
+                      folderPath=path;
+
+                      folderLabel.Text=path;
+
+                      folderList.BeginUpdate();
+
+                      try
+                      {
+                          folderList.Items.Clear();
+
+                          foreach(string dir in dirs)
+                              folderList.Items.Add(
+                                  new FolderItem(dir,true));
+
+                          foreach(string file in files)
+                              folderList.Items.Add(
+                                  new FolderItem(file,false));
+                      }
+                      finally
+                      {
+                          folderList.EndUpdate();
+                      }
+                  }
+                  catch(Exception e)
+                  {
+                      notice="No se pudo abrir carpeta: "+e.Message;
+                  }
+              }
+
+              void FolderUp()
+              {
+                  if(string.IsNullOrEmpty(folderPath)||
+                      string.Equals(folderPath,folderRoot,
+                          StringComparison.OrdinalIgnoreCase))
+                      return;
+
+                  var parent=Directory.GetParent(folderPath);
+
+                  if(parent!=null)
+                      LoadFolder(parent.FullName);
+              }
+
+              void OpenFolderItem()
+              {
+                  if(folderList.SelectedItem is not FolderItem item)
+                      return;
+
+                  if(item.IsFolder)
+                      LoadFolder(item.FullPath);
+                  else
+                      AppendFolderMusic(new[]{item.FullPath});
+              }
+
+              void AddFolderSelection()
+              {
+                  string[] paths=folderList.SelectedItems
+                      .Cast<FolderItem>()
+                      .Where(x=>!x.IsFolder)
+                      .Select(x=>x.FullPath)
+                      .ToArray();
+
+                  if(paths.Length==0)
+                  {
+                      notice="Selecciona uno o varios archivos de audio";
+                      return;
+                  }
+
+                  AppendFolderMusic(paths);
+              }
+
+              void AddAllFolderMusic()
+              {
+                  string[] paths=folderList.Items
+                      .Cast<FolderItem>()
+                      .Where(x=>!x.IsFolder)
+                      .Select(x=>x.FullPath)
+                      .ToArray();
+
+                  AppendFolderMusic(paths);
+              }
+
+              void AppendFolderMusic(string[] paths)
+              {
+                  int added=0;
+
+                  var known=new HashSet<string>(
+                      songs.Select(x=>x.Path),
+                      StringComparer.OrdinalIgnoreCase);
+
+                  foreach(string path in paths)
+                  {
+                      if(File.Exists(path)&&known.Add(path))
+                      {
+                          songs.Add(new Song(path));
+                          added++;
+                      }
+                  }
+
+                  RefreshLists();
+
+                  Save();
+
+                  notice=added+
+                      " canciones agregadas sin interrumpir la reproduccion";
+              }
+
+              DateTimePicker TimePicker(int minutes)'''
+          )
+
+          # EVITAR ADVERTENCIA LOAD
+
+          patch('config = Load();','config = LoadSettings();')
+          patch('Settings Load()','Settings LoadSettings()')
+
+          p.write_text(s,encoding="utf-8")
+
+          p=Path("pc/DiciembreStudio.csproj")
+          s=p.read_text(encoding="utf-8-sig")
+
+          s=s.replace(
+              "<Version>1.0.0</Version>",
+              "<Version>1.1.0</Version>"
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          print("Studio PC 1.1 preparado")
+          '@ | Set-Content patch_pc.py -Encoding UTF8
+
+          python patch_pc.py
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Compilar Studio PC 1.1
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o "$PWD/publish"
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Crear instalador PC 1.1
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force installer | Out-Null
+
+          @'
+          [Setup]
+          AppName=Diciembre Studio PRO PC
+          AppVersion=1.1
+          AppPublisher=Diciembre Stereo
+          DefaultDirName={localappdata}\Programs\DiciembreStudio
+          DefaultGroupName=Diciembre Studio
+          OutputDir=installer
+          OutputBaseFilename=Diciembre-Studio-PRO-PC-1.1-Setup
+          Compression=lzma2
+          SolidCompression=yes
+          PrivilegesRequired=lowest
+          WizardStyle=modern
+          UninstallDisplayIcon={app}\DiciembreStudio.exe
+          CloseApplications=yes
+
+          [Languages]
+          Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
+
+          [Files]
+          Source: "publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{autoprograms}\Diciembre Studio PRO"; Filename: "{app}\DiciembreStudio.exe"
+          Name: "{autodesktop}\Diciembre Studio PRO"; Filename: "{app}\DiciembreStudio.exe"
+
+          [Run]
+          Filename: "{app}\DiciembreStudio.exe"; Description: "Abrir Diciembre Studio"; Flags: nowait postinstall skipifsilent
+          '@ | Set-Content setup.iss -Encoding UTF8
+
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+
+          if (!(Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+
+          & $iscc setup.iss
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Subir instalador PC 1.1
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.1
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.1
+          path: publish/
+          if-no-files-found: error
 

@@ -1,1 +1,974 @@
+name: Diciembre Studio PRO 0.9
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-09.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Preparar Studio 0.9
+        run: |
+          python3 - <<'PY'
+          import textwrap, subprocess
+          from pathlib import Path
+
+          lines=Path('.github/workflows/studio-08.yml').read_text().splitlines()
+          a=next(i for i,l in enumerate(lines) if l.strip()=='- name: Preparar Studio 0.8')
+          b=next(i for i,l in enumerate(lines) if l.strip()=='- name: Compilar Studio 0.8')
+          subprocess.run(['bash','-e'],input=textwrap.dedent('\n'.join(lines[a+2:b]))+'\n',text=True,check=True)
+
+          root=Path('app/src/main/java/com/diciembre/pro')
+
+          def patch(s,old,new):
+              if old not in s:
+                  raise RuntimeError('No encontrado: '+old)
+              return s.replace(old,new,1)
+
+          p=root/'Studio.java'
+          s=p.read_text()
+
+          s=patch(s,'MediaPlayer music,next,voice;',
+              '''MediaPlayer music,next,voice;
+            boolean wantMusic=false;
+            boolean endHandled=false;
+
+            void ensurePlayback(){
+              if(PlaybackService.requested)return;
+              try{
+                PlaybackService.requested=true;
+                ctx.startForegroundService(
+                  new Intent(ctx,PlaybackService.class));
+              }catch(Exception e){
+                PlaybackService.requested=false;
+                message="Revisa permisos de segundo plano";
+              }
+            }''')
+
+          s=patch(s,'p.setDataSource(ctx,u);',
+              '''p.setDataSource(ctx,u);
+                p.setWakeMode(ctx,
+                  PowerManager.PARTIAL_WAKE_LOCK);''')
+
+          a=s.index('p.setOnCompletionListener(x->{',
+              s.index('void attach(MediaPlayer p)'))
+          b=s.index('p.setOnErrorListener',a)
+
+          s=s[:a]+'''p.setOnCompletionListener(
+                x->onMusicEnded(x));
+              '''+s[b:]
+
+          s=patch(s,'void attach(MediaPlayer p){',
+              '''void onMusicEnded(MediaPlayer p){
+
+              if(p!=music||endHandled||!wantMusic)return;
+
+              endHandled=true;
+
+              if(next!=null){
+                promote();
+              }else if(automation.onSongEnd()){
+                message="Tanda comercial";
+              }else if(successor()>=0){
+                play(successor());
+              }else{
+                wantMusic=false;
+                message="Lista finalizada";
+              }
+            }
+
+            void attach(MediaPlayer p){''')
+
+          s=patch(s,'message="Error reproduciendo canción";',
+              '''wantMusic=false;
+                  message="Error reproduciendo canción";''')
+
+          s=patch(s,'index=n;\n','index=n;\n')
+
+          s=patch(s,
+              'if(locked()||n<0||n>=songs.size())return;',
+              '''if(locked()||n<0||n>=songs.size())return;
+              wantMusic=false;
+              endHandled=false;''')
+
+          s=patch(s,'automation.songStarted();',
+              '''wantMusic=true;
+                endHandled=false;
+                ensurePlayback();
+                automation.songStarted();''')
+
+          a=s.index('void toggle(){')
+          b=s.index('void stopMusic(){',a)
+
+          s=s[:a]+'''void toggle(){
+
+              if(locked())return;
+
+              if(music==null){
+                play(index<0?0:index);
+                return;
+              }
+
+              try{
+                if(playing()){
+                  wantMusic=false;
+                  cancelMix();
+                  music.pause();
+                }else{
+                  if(position()>=duration()-100)
+                    music.seekTo(0);
+
+                  endHandled=false;
+                  music.start();
+                  wantMusic=true;
+                  ensurePlayback();
+                }
+              }catch(Exception e){
+                wantMusic=false;
+                message=e.toString();
+              }
+            }
+
+            '''+s[b:]
+
+          s=patch(s,'void stopMusic(){',
+              '''void stopMusic(){
+              if(locked())return;
+              wantMusic=false;
+              endHandled=true;''')
+
+          s=patch(s,'void clear(){',
+              '''void clear(){
+              if(locked())return;
+              wantMusic=false;
+              endHandled=true;''')
+
+          a=s.index('void restart(){')
+          b=s.index('void skip(){',a)
+
+          s=s[:a]+'''void restart(){
+
+              if(locked())return;
+
+              cancelMix();
+
+              if(music==null){
+                play(index<0?0:index);
+                return;
+              }
+
+              try{
+                music.seekTo(0);
+                volume(music,musicLevel());
+                endHandled=false;
+                music.start();
+                wantMusic=true;
+                ensurePlayback();
+              }catch(Exception e){
+                message="No se pudo reiniciar";
+              }
+            }
+
+            '''+s[b:]
+
+          a=s.index('void promote(){')
+          b=s.index('void cross(',a)
+
+          chunk=s[a:b]
+          chunk=patch(chunk,'attach(music);',
+              '''wantMusic=true;
+              endHandled=false;
+              attach(music);
+              ensurePlayback();''')
+          s=s[:a]+chunk+s[b:]
+
+          s=patch(s,'automation.tick();',
+              '''automation.tick();
+
+                  if(wantMusic&&!endHandled&&music!=null&&
+                    !automation.running&&!playing()){
+
+                    int total=duration();
+
+                    if(total>0&&position()>=total-150)
+                      onMusicEnded(music);
+                  }''')
+
+          p.write_text(s)
+
+          p=root/'Main.java'
+          s=p.read_text()
+
+          s=patch(s,'V0.8','V0.9')
+
+          a=s.index('LinearLayout p=panel("AUTOMATIZACIÓN RADIAL");')
+          b=s.index('p=panel("BIBLIOTECA MUSICAL");',a)
+
+          s=s[:a]+'''LinearLayout p=panel("PUBLICIDAD Y AUTOMATIZACIÓN");
+
+              CheckBox ads=new CheckBox(this);
+              ads.setText("Publicidad automática");
+              ads.setChecked(a.adsEnabled);
+              p.addView(ads);
+
+              ads.setOnCheckedChangeListener((v,c)->{
+                a.adsEnabled=c;
+                if(!c)a.pending=false;
+                a.save();
+              });
+
+              button(p,"+ AGREGAR CUÑAS COMERCIALES",
+                BLUE,false,()->pick(14,true));
+
+              button(p,"ORDENAR / QUITAR CUÑAS",
+                BLUE,false,this::showAds);
+
+              timeButton(p,"Desde",true);
+              timeButton(p,"Hasta",false);
+
+              Button frequency=new Button(this);
+              frequency.setText(
+                "Repetir cada "+a.interval+" minutos");
+
+              p.addView(frequency);
+
+              frequency.setOnClickListener(v->{
+
+                EditText input=new EditText(this);
+                input.setInputType(2);
+                input.setSingleLine(true);
+                input.setText(String.valueOf(a.interval));
+
+                new AlertDialog.Builder(this)
+                  .setTitle("Intervalo en minutos")
+                  .setView(input)
+                  .setPositiveButton("Guardar",(d,w)->{
+
+                    try{
+                      int n=Integer.parseInt(
+                        input.getText().toString());
+
+                      if(n<1||n>1440)
+                        throw new Exception();
+
+                      a.interval=n;
+                      a.save();
+
+                      frequency.setText(
+                        "Repetir cada "+n+" minutos");
+
+                    }catch(Exception e){
+                      toast("Usa entre 1 y 1440 minutos");
+                    }
+
+                  })
+                  .setNegativeButton("Cancelar",null)
+                  .show();
+              });
+
+              CheckBox shuffle=new CheckBox(this);
+              shuffle.setText("Cuñas en orden aleatorio");
+              shuffle.setChecked(a.shuffle);
+              p.addView(shuffle);
+
+              shuffle.setOnCheckedChangeListener((v,c)->{
+                a.shuffle=c;
+                a.save();
+              });
+
+              button(p,"▶ EMITIR TANDA AHORA",
+                0xff22654f,false,()->{
+
+                  new AlertDialog.Builder(this)
+                    .setMessage("La música se pausará durante la publicidad.")
+                    .setPositiveButton("Emitir",(d,w)->{
+                      if(!a.startNow())toast(studio.message);
+                    })
+                    .setNegativeButton("Cancelar",null)
+                    .show();
+                });
+
+              button(p,"■ Terminar tanda actual",
+                RED,false,a::finish);
+
+              slider(p,"Pisador cada N canciones (0 = OFF)",
+                10,a.padEvery,n->{
+                  a.padEvery=n;
+                  a.songCount=0;
+                  a.save();
+                });
+
+              automationInfo=text(p,"Automatización lista",
+                12,GREEN);
+
+              text(p,"Tandas automáticas al finalizar canciones. Horario local del celular.",
+                12,0xffaebdca);
+
+              '''+s[b:]
+
+          s=patch(s,'void browseLibrary(){',
+              '''String clockText(int minute){
+              return String.format(Locale.US,
+                "%02d:%02d",minute/60,minute%60);
+            }
+
+            void timeButton(LinearLayout p,String label,
+              boolean initial){
+
+              Automation a=studio.automation;
+
+              int value=initial?
+                a.startMinute:a.endMinute;
+
+              Button b=new Button(this);
+
+              b.setText(label+" "+clockText(value));
+
+              p.addView(b);
+
+              b.setOnClickListener(v->{
+
+                int current=initial?
+                  a.startMinute:a.endMinute;
+
+                new TimePickerDialog(this,(view,hour,minute)->{
+
+                  int selected=hour*60+minute;
+
+                  if(initial)a.startMinute=selected;
+                  else a.endMinute=selected;
+
+                  a.save();
+
+                  b.setText(label+" "+clockText(selected));
+
+                },current/60,current%60,true).show();
+
+              });
+            }
+
+            void showAds(){
+
+              Automation a=studio.automation;
+
+              if(a.ads.isEmpty()){
+                toast("Agrega cuñas comerciales primero");
+                return;
+              }
+
+              String[] names=new String[a.ads.size()];
+
+              for(int j=0;j<names.length;j++)
+                names[j]=(j+1)+". "+studio.name(a.ads.get(j));
+
+              new AlertDialog.Builder(this)
+                .setTitle("Tanda publicitaria")
+                .setItems(names,(d,n)->{
+
+                  new AlertDialog.Builder(this)
+                    .setTitle(names[n])
+                    .setItems(new String[]{
+                      "Subir una posición",
+                      "Bajar una posición",
+                      "Quitar de la tanda"
+                    },(dialog,k)->{
+
+                      if(k==2){
+                        a.ads.remove(n);
+                      }else{
+
+                        int target=n+(k==0?-1:1);
+
+                        if(target>=0&&target<a.ads.size())
+                          Collections.swap(a.ads,n,target);
+                      }
+
+                      a.save();
+                      showAds();
+
+                    })
+                    .setNegativeButton("Volver",
+                      (x,w)->showAds())
+                    .show();
+
+                })
+                .setPositiveButton("Cerrar",null)
+                .show();
+            }
+
+            void browseLibrary(){''')
+
+          p.write_text(s)
+
+          p=Path('app/build.gradle')
+          s=p.read_text()
+
+          s=patch(s,"applicationId 'com.diciembre.studio.pro.v08'",
+              "applicationId 'com.diciembre.studio.pro.v09'")
+          s=patch(s,'versionCode 8','versionCode 9')
+          s=patch(s,"versionName '0.8'","versionName '0.9'")
+
+          p.write_text(s)
+
+          p=Path('app/src/main/AndroidManifest.xml')
+          s=p.read_text()
+
+          s=patch(s,'android:label="Diciembre Studio 0.8"',
+              'android:label="Diciembre Studio 0.9"')
+
+          s=patch(s,'<application',
+              '''<uses-permission android:name="android.permission.WAKE_LOCK"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+              <application''')
+
+          s=patch(s,
+              'android:foregroundServiceType="mediaProjection"',
+              'android:foregroundServiceType="mediaProjection|mediaPlayback"')
+
+          s=patch(s,'</application>',
+              '''<service android:name=".PlaybackService"
+                android:exported="false"
+                android:foregroundServiceType="mediaPlayback"/>
+              </application>''')
+
+          p.write_text(s)
+          PY
+          cat > app/src/main/java/com/diciembre/pro/PlaybackService.java <<'EOF'
+          package com.diciembre.pro;
+
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.ServiceInfo;
+          import android.os.*;
+
+          public class PlaybackService extends Service {
+
+            static boolean requested=false;
+
+            Studio studio;
+
+            PowerManager.WakeLock wake;
+
+            Handler h=new Handler(Looper.getMainLooper());
+
+            int idle=0;
+
+            public IBinder onBind(Intent i){return null;}
+
+            public int onStartCommand(Intent i,int flags,int id){
+
+              studio=Studio.get(this);
+              requested=true;
+              idle=0;
+
+              NotificationManager nm=
+                getSystemService(NotificationManager.class);
+
+              nm.createNotificationChannel(
+                new NotificationChannel(
+                  "playback","Reproducción musical",
+                  NotificationManager.IMPORTANCE_LOW));
+
+              PendingIntent open=PendingIntent.getActivity(
+                this,20,new Intent(this,Main.class),
+                PendingIntent.FLAG_IMMUTABLE);
+
+              PendingIntent stop=PendingIntent.getService(
+                this,21,new Intent(this,PlaybackService.class)
+                  .setAction("STOP"),
+                PendingIntent.FLAG_IMMUTABLE);
+
+              startForeground(2,
+                new Notification.Builder(this,"playback")
+                  .setContentTitle("Diciembre Studio")
+                  .setContentText("Reproducción continua")
+                  .setSmallIcon(android.R.drawable.ic_media_play)
+                  .setContentIntent(open)
+                  .setOngoing(true)
+                  .addAction(android.R.drawable.ic_media_pause,
+                    "Detener música",stop)
+                  .build(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+
+              if(i!=null&&"STOP".equals(i.getAction())){
+                studio.automation.finish();
+                studio.stopMusic();
+                stopSelf();
+                return START_NOT_STICKY;
+              }
+
+              if(wake==null){
+                wake=getSystemService(PowerManager.class)
+                  .newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "Diciembre:Playback");
+              }
+
+              if(!wake.isHeld())wake.acquire();
+
+              h.removeCallbacks(check);
+              h.post(check);
+
+              return START_NOT_STICKY;
+            }
+
+            final Runnable check=new Runnable(){
+              public void run(){
+
+                if(studio.wantMusic||
+                   studio.automation.running||
+                   studio.voice!=null){
+                  idle=0;
+                }else{
+                  idle++;
+                }
+
+                if(idle>=5){
+                  stopSelf();
+                  return;
+                }
+
+                h.postDelayed(this,1000);
+              }
+            };
+
+            public void onDestroy(){
+
+              requested=false;
+
+              h.removeCallbacks(check);
+
+              if(wake!=null&&wake.isHeld())
+                wake.release();
+
+              stopForeground(STOP_FOREGROUND_REMOVE);
+
+              super.onDestroy();
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/diciembre/pro/Automation.java <<'EOF'
+          package com.diciembre.pro;
+
+          import android.media.MediaPlayer;
+          import android.net.Uri;
+          import java.util.*;
+          import org.json.*;
+
+          class Automation {
+
+            final Studio s;
+
+            final ArrayList<Uri> ads=new ArrayList<>();
+            ArrayList<Uri> block=new ArrayList<>();
+
+            boolean adsEnabled=false;
+            boolean pending=false;
+            boolean running=false;
+            boolean shuffle=false;
+            boolean resumeCurrent=false;
+            boolean advanceAfter=false;
+
+            int startMinute=420;
+            int endMinute=1380;
+            int interval=60;
+
+            int padEvery=0;
+            int songCount=0;
+            int padCursor=0;
+
+            int adIndex=0;
+            int generation=0;
+
+            long lastMinute=-1;
+            long cachedMinute=-1;
+            long cachedDue=-1;
+
+            MediaPlayer ad;
+
+            Automation(Studio studio){
+
+              s=studio;
+
+              adsEnabled=s.prefs.getBoolean(
+                "adsEnabled",false);
+
+              startMinute=s.prefs.getInt("adStartMinute",
+                s.prefs.getInt("adStart",7)*60);
+
+              endMinute=s.prefs.getInt("adEndMinute",
+                s.prefs.getInt("adEnd",23)*60);
+
+              interval=Math.max(1,
+                s.prefs.getInt("adInterval",60));
+
+              shuffle=s.prefs.getBoolean("adShuffle",false);
+
+              padEvery=s.prefs.getInt("padEvery",0);
+
+              try{
+                JSONArray a=new JSONArray(
+                  s.prefs.getString("ads","[]"));
+
+                for(int i=0;i<a.length();i++)
+                  ads.add(Uri.parse(a.getString(i)));
+
+              }catch(Exception e){}
+            }
+
+            void save(){
+
+              JSONArray a=new JSONArray();
+
+              for(Uri u:ads)a.put(u.toString());
+
+              s.prefs.edit()
+                .putBoolean("adsEnabled",adsEnabled)
+                .putInt("adStartMinute",startMinute)
+                .putInt("adEndMinute",endMinute)
+                .putInt("adInterval",interval)
+                .putBoolean("adShuffle",shuffle)
+                .putInt("padEvery",padEvery)
+                .putString("ads",a.toString())
+                .apply();
+
+              cachedMinute=-1;
+
+              if(ads.isEmpty())pending=false;
+            }
+
+            void setAds(List<Uri> list){
+
+              for(Uri u:list)
+                if(!ads.contains(u))ads.add(u);
+
+              save();
+
+              s.message=ads.size()+" cuñas disponibles";
+            }
+
+            boolean onAir(){
+              return Encoder.state.startsWith("EN DIRECTO");
+            }
+
+            boolean due(long minute){
+
+              Calendar c=Calendar.getInstance();
+
+              c.setTimeInMillis(minute*60000L);
+
+              int local=c.get(Calendar.HOUR_OF_DAY)*60+
+                c.get(Calendar.MINUTE);
+
+              int elapsed=(local-startMinute+1440)%1440;
+
+              int span=(endMinute-startMinute+1440)%1440;
+
+              return elapsed<=span&&elapsed%interval==0;
+            }
+
+            long nextDue(){
+
+              long now=System.currentTimeMillis()/60000L;
+
+              if(cachedMinute==now)return cachedDue;
+
+              cachedMinute=now;
+              cachedDue=-1;
+
+              for(int j=1;j<=1560;j++){
+
+                if(due(now+j)){
+                  cachedDue=(now+j)*60000L;
+                  break;
+                }
+              }
+
+              return cachedDue;
+            }
+
+            void tick(){
+
+              long now=System.currentTimeMillis()/60000L;
+
+              if(!Encoder.active){
+
+                lastMinute=-1;
+                pending=false;
+
+                if(running)finish();
+
+                return;
+              }
+
+              if(lastMinute==-1||now<lastMinute){
+                lastMinute=now;
+                return;
+              }
+
+              if(now==lastMinute)return;
+
+              long previous=lastMinute;
+
+              lastMinute=now;
+
+              if(!adsEnabled||ads.isEmpty()||
+                running||!onAir())return;
+
+              long first=Math.max(previous+1,now-10);
+
+              for(long m=first;m<=now;m++){
+
+                if(due(m)){
+                  pending=true;
+                  break;
+                }
+              }
+            }
+
+            boolean ready(){
+
+              return onAir()&&!running&&
+                s.voice==null&&!s.manualDuck&&
+                !s.external()&&!ads.isEmpty();
+            }
+
+            boolean onSongEnd(){
+
+              tick();
+
+              if(!pending||!adsEnabled||!ready())
+                return false;
+
+              pending=false;
+              resumeCurrent=false;
+              advanceAfter=true;
+
+              begin();
+
+              return true;
+            }
+
+            boolean startNow(){
+
+              if(!ready()){
+                s.message="Comprueba emisión, cuñas y audios externos";
+                return false;
+              }
+
+              resumeCurrent=s.playing();
+              advanceAfter=false;
+
+              s.cancelMix();
+
+              if(resumeCurrent){
+
+                try{
+                  s.music.pause();
+                }catch(Exception e){
+                  s.message="No se pudo pausar música";
+                  return false;
+                }
+              }
+
+              pending=false;
+
+              begin();
+
+              return true;
+            }
+
+            void begin(){
+
+              running=true;
+
+              generation++;
+
+              block=new ArrayList<>(ads);
+
+              if(shuffle)Collections.shuffle(block);
+
+              adIndex=0;
+
+              nextAd();
+            }
+
+            void nextAd(){
+
+              s.drop(ad);
+
+              ad=null;
+
+              if(!running)return;
+
+              if(adIndex>=block.size()){
+                finish();
+                return;
+              }
+
+              final int token=generation;
+
+              try{
+
+                Uri u=block.get(adIndex++);
+
+                ad=s.player(u);
+
+                s.volume(ad,0.9f);
+
+                ad.setOnCompletionListener(x->{
+
+                  if(x==ad&&generation==token)
+                    nextAd();
+                });
+
+                ad.setOnErrorListener((x,w,e)->{
+
+                  s.h.post(()->{
+                    if(running&&generation==token&&x==ad)
+                      nextAd();
+                  });
+
+                  return true;
+                });
+
+                ad.start();
+
+                s.message="Publicidad: "+s.name(u);
+
+              }catch(Exception e){
+
+                s.h.post(()->{
+
+                  if(running&&generation==token)
+                    nextAd();
+                });
+              }
+            }
+
+            void finish(){
+
+              if(!running)return;
+
+              running=false;
+
+              generation++;
+
+              s.drop(ad);
+
+              ad=null;
+
+              boolean resume=resumeCurrent;
+              boolean advance=advanceAfter;
+
+              resumeCurrent=false;
+              advanceAfter=false;
+
+              if(resume&&s.music!=null){
+
+                try{
+                  s.music.start();
+                  s.wantMusic=true;
+                  s.endHandled=false;
+                  s.ensurePlayback();
+                }catch(Exception e){
+                  s.wantMusic=false;
+                }
+
+              }else if(advance){
+
+                int n=s.successor();
+
+                if(n>=0)s.play(n);
+                else s.wantMusic=false;
+              }
+
+              s.message="Tanda comercial finalizada";
+            }
+
+            void songStarted(){
+
+              if(!onAir()||padEvery<=0||
+                running||pending)return;
+
+              songCount++;
+
+              if(songCount<padEvery)return;
+
+              songCount=0;
+
+              for(int k=0;k<12;k++){
+
+                int n=padCursor++%12;
+
+                if(s.pads[n]!=null&&s.padPlayers[n]==null){
+                  s.launchPad(n);
+                  break;
+                }
+              }
+            }
+
+            String status(){
+
+              String base="Cuñas: "+ads.size();
+
+              if(running)
+                return base+" | PUBLICIDAD "+
+                  adIndex+"/"+block.size();
+
+              if(pending)
+                return base+" | TANDA PENDIENTE";
+
+              if(!adsEnabled)
+                return base+" | Automático OFF";
+
+              if(ads.isEmpty())
+                return "Agrega cuñas comerciales";
+
+              long due=nextDue();
+
+              if(due<0)return base+" | Sin horario";
+
+              long seconds=Math.max(0,
+                (due-System.currentTimeMillis())/1000L);
+
+              Calendar c=Calendar.getInstance();
+
+              c.setTimeInMillis(due);
+
+              String clock=String.format(Locale.US,
+                "%02d:%02d",
+                c.get(Calendar.HOUR_OF_DAY),
+                c.get(Calendar.MINUTE));
+
+              String remaining=String.format(Locale.US,
+                "%02d:%02d:%02d",
+                seconds/3600,
+                (seconds/60)%60,
+                seconds%60);
+
+              return base+" | Próxima "+clock+
+                "\nFaltan "+remaining+
+                (onAir()?"":" · Fuera del aire");
+            }
+          }
+          EOF
+      - name: Compilar Studio 0.9
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-09
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 

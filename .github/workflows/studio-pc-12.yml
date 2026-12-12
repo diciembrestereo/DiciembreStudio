@@ -1,10 +1,10 @@
-name: Diciembre Studio PRO PC 1.2 Final
+name: Diciembre Studio PRO PC 1.2 Reparada
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - '.github/workflows/studio-pc-12-fix.yml'
+      - '.github/workflows/studio-pc-12.yml'
 
 permissions:
   contents: read
@@ -15,18 +15,30 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+
+      - name: Recuperar codigo original
+        shell: pwsh
+        run: |
+          git show "10ebe7d:.github/workflows/studio-pc-12.yml" |
+            Set-Content original-pc12.yml -Encoding UTF8
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "No se pudo recuperar el codigo original"
+          }
 
       - name: Preparar Studio PC 1.2
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          function Get-Body($file,$start,$end) {
-            $lines = Get-Content $file -Encoding UTF8
+          function Get-Body($start,$end) {
+            $lines = Get-Content original-pc12.yml -Encoding UTF8
 
             $a = 0..($lines.Length-1) |
               Where-Object {
@@ -39,7 +51,7 @@ jobs:
               } | Select-Object -First 1
 
             if ($null -eq $a -or $null -eq $b) {
-              throw "Paso no encontrado: $start"
+              throw "Paso original no encontrado: $start"
             }
 
             return (
@@ -50,15 +62,13 @@ jobs:
             ) -join "`n"
           }
 
-          $file = ".github/workflows/studio-pc-12.yml"
-
-          $base = Get-Body $file `
+          $base = Get-Body `
             "- name: Recuperar Studio PC 1.1" `
             "- name: Actualizar Studio PC 1.2"
 
           & ([scriptblock]::Create($base))
 
-          $script = Get-Body $file `
+          $script = Get-Body `
             "- name: Actualizar Studio PC 1.2" `
             "- name: Compilar Studio PC 1.2"
 
@@ -109,19 +119,16 @@ jobs:
                   print("CORREGIDO:",old[:100])
                   return
 
-              if len(matches)>1:
-                  raise RuntimeError(
-                      "Coincidencia multiple: "+old
-                  )
-
               raise RuntimeError(
-                  "No encontrado: "+old
+                  "Coincidencias: "+
+                  str(len(matches))+
+                  " para "+repr(old)
               )
 
           '@
 
           if (!$script.Contains("# VERSION")) {
-            throw "No se encontro punto de actualizacion"
+            throw "El codigo recuperado no es la version original"
           }
 
           $script = $script.Replace(
@@ -135,11 +142,7 @@ jobs:
             exit $LASTEXITCODE
           }
 
-          if (!(Test-Path "pc/Program.cs")) {
-            throw "No se genero Program.cs"
-          }
-
-      - name: Compilar Studio PC
+      - name: Compilar Windows
         shell: pwsh
         run: |
           dotnet publish pc/DiciembreStudio.csproj `
@@ -155,9 +158,7 @@ jobs:
       - name: Crear instalador
         shell: pwsh
         run: |
-          $lines = Get-Content `
-            ".github/workflows/studio-pc-12.yml" `
-            -Encoding UTF8
+          $lines = Get-Content original-pc12.yml -Encoding UTF8
 
           $a = 0..($lines.Length-1) |
             Where-Object {
@@ -172,7 +173,7 @@ jobs:
             } | Select-Object -First 1
 
           if ($null -eq $a -or $null -eq $b) {
-            throw "Instalador no encontrado"
+            throw "Instalador original no encontrado"
           }
 
           $script = (
@@ -187,13 +188,13 @@ jobs:
       - name: Subir instalador
         uses: actions/upload-artifact@v4
         with:
-          name: Diciembre-Studio-PRO-PC-1.2-Final
+          name: Diciembre-Studio-PRO-PC-1.2-Reparada
           path: installer/*.exe
           if-no-files-found: error
 
       - name: Subir version portable
         uses: actions/upload-artifact@v4
         with:
-          name: Diciembre-Studio-PC-Portable-1.2-Final
+          name: Diciembre-Studio-PC-Portable-1.2
           path: publish/
           if-no-files-found: error

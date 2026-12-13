@@ -1,1 +1,818 @@
+name: Diciembre Studio PRO PC 1.4
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-14.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar Studio PC 1.3.2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          function Read-Part($file,$start,$end) {
+            $lines = Get-Content $file -Encoding UTF8
+
+            $a = 0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $start
+              } | Select-Object -First 1
+
+            $b = 0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $end
+              } | Select-Object -First 1
+
+            if ($null -eq $a -or $null -eq $b) {
+              throw "Paso no encontrado: $start"
+            }
+
+            return (
+              $lines[($a+3)..($b-1)] |
+              ForEach-Object {
+                $_ -replace '^ {10}', ''
+              }
+            ) -join "`n"
+          }
+
+          $file=".github/workflows/studio-pc-132.yml"
+
+          $base=Read-Part $file `
+            "- name: Recuperar Studio PC 1.3.1" `
+            "- name: Nueva interfaz musical y reloj"
+
+          & ([scriptblock]::Create($base))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $update=Read-Part $file `
+            "- name: Nueva interfaz musical y reloj" `
+            "- name: Compilar Studio PC 1.3.2"
+
+          & ([scriptblock]::Create($update))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $installer=Get-Content `
+            instalador132.ps1 -Raw
+
+          $installer.Replace("1.3.2","1.4.0") |
+            Set-Content instalador140.ps1 -Encoding UTF8
+
+      - name: Programacion y automatizacion
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import re
+
+          p=Path("pc/Program.cs")
+          s=p.read_text(encoding="utf-8-sig")
+
+          def patch(old,new):
+              global s
+
+              if old not in s:
+                  raise RuntimeError(
+                      "No encontrado: "+old
+                  )
+
+              s=s.replace(old,new,1)
+
+          def rx(pattern,new):
+              global s
+
+              s,n=re.subn(
+                  pattern,lambda m:new,s,count=1
+              )
+
+              if n!=1:
+                  raise RuntimeError(
+                      "Patron no encontrado: "+pattern
+                  )
+
+          # VERSION
+
+          patch(
+              "DICIEMBRE STUDIO PRO PC 1.3.2",
+              "DICIEMBRE STUDIO PRO PC 1.4"
+          )
+
+          # NUEVAS VARIABLES
+
+          patch(
+              "bool durationBusy=false;",
+              """bool durationBusy=false;
+
+              bool endAfterPlaylist=false;
+
+              int playlistDragIndex=-1;
+
+              Point playlistDragOrigin;
+
+              long lastScheduleRefresh=0;
+
+              DateTime?[] playlistHours=
+                  Array.Empty<DateTime?>();"""
+          )
+
+          # REUTILIZAR EL IMPORTADOR ORIGINAL
+
+          def closing_brace(code,start):
+              depth=0
+
+              for i in range(start,len(code)):
+                  if code[i]=="{":
+                      depth+=1
+                  elif code[i]=="}":
+                      depth-=1
+                      if depth==0:
+                          return i
+
+              raise RuntimeError(
+                  "No se encontro cierre de metodo"
+              )
+
+          m=re.search(
+              r'void\s+AddMusic\s*\(\s*\)\s*\{',
+              s
+          )
+
+          if not m:
+              raise RuntimeError(
+                  "No se encontro AddMusic"
+              )
+
+          a=m.end()-1
+          b=closing_brace(s,a)
+
+          body=s[a+1:b]
+
+          guard=re.search(
+              r'if\s*\(\s*(\w+)\.ShowDialog'
+              r'\([^)]*\)\s*!=\s*DialogResult\.OK'
+              r'\s*\)\s*(?:\{\s*return\s*;\s*\}'
+              r'|return\s*;)',
+              body
+          )
+
+          if guard:
+              dialog=guard.group(1)
+              imported=body[guard.end():]
+          else:
+              positive=re.search(
+                  r'if\s*\(\s*(\w+)\.ShowDialog'
+                  r'\([^)]*\)\s*==\s*DialogResult\.OK'
+                  r'\s*\)\s*\{',
+                  body
+              )
+
+              if not positive:
+                  raise RuntimeError(
+                      "Importador musical incompatible"
+                  )
+
+              dialog=positive.group(1)
+              start=positive.end()-1
+              end=closing_brace(body,start)
+
+              imported=(
+                  body[start+1:end]+body[end+1:]
+              )
+
+          if dialog+".FileNames" not in imported:
+              raise RuntimeError(
+                  "No se encontro la lista de archivos"
+              )
+
+          imported=imported.replace(
+              dialog+".FileNames",
+              "droppedPaths"
+          )
+
+          if re.search(
+              r'\b'+re.escape(dialog)+r'\s*\.',
+              imported
+          ):
+              raise RuntimeError(
+                  "Importador requiere revision"
+              )
+
+          s=s[:b+1]+"""
+              void ImportDroppedMusic(string[] droppedPaths)
+              {
+          """+imported+"""
+              }
+          """+s[b+1:]
+
+          # ARRASTRAR ARCHIVOS Y ORDENAR LISTA
+
+          patch(
+              "musicList.DrawItem+=DrawPlaylistItem;",
+              """musicList.DrawItem+=DrawPlaylistItem;
+
+                  musicList.AllowDrop=true;
+
+                  musicList.DragEnter+=PlaylistDragOver;
+                  musicList.DragOver+=PlaylistDragOver;
+                  musicList.DragDrop+=PlaylistDrop;
+
+                  musicList.MouseDown+=(_,e)=>{
+                      playlistDragIndex=
+                          e.Button==MouseButtons.Left
+                          ?musicList.IndexFromPoint(e.Location)
+                          :-1;
+
+                      playlistDragOrigin=e.Location;
+                  };
+
+                  musicList.MouseUp+=(_,_)=>{
+                      playlistDragIndex=-1;
+                  };
+
+                  musicList.MouseMove+=(_,e)=>{
+                      if(e.Button!=MouseButtons.Left||
+                          playlistDragIndex<0||
+                          playlistDragIndex>=songs.Count)
+                          return;
+
+                      if(Math.Abs(
+                          e.X-playlistDragOrigin.X)<6&&
+                          Math.Abs(
+                          e.Y-playlistDragOrigin.Y)<6)
+                          return;
+
+                      int index=playlistDragIndex;
+
+                      playlistDragIndex=-1;
+
+                      var data=new DataObject();
+
+                      data.SetData(
+                          "DiciembrePlaylistIndex",
+                          index.ToString());
+
+                      musicList.DoDragDrop(
+                          data,DragDropEffects.Move);
+                  };"""
+          )
+
+          # HORAS Y CONTROL DE AUTOMATIZACION
+
+          patch(
+              "void DrawPlaylistItem(",
+              """void PlaylistDragOver(
+                  object sender,DragEventArgs e)
+              {
+                  e.Effect=DragDropEffects.None;
+
+                  if(e.Data==null)return;
+
+                  if(e.Data.GetDataPresent(
+                      DataFormats.FileDrop))
+                  {
+                      e.Effect=DragDropEffects.Copy;
+                  }
+                  else if(e.Data.GetDataPresent(
+                      "DiciembrePlaylistIndex"))
+                  {
+                      e.Effect=DragDropEffects.Move;
+                  }
+              }
+
+              void PlaylistDrop(
+                  object sender,DragEventArgs e)
+              {
+                  if(e.Data==null)return;
+
+                  if(e.Data.GetDataPresent(
+                      DataFormats.FileDrop))
+                  {
+                      if(e.Data.GetData(
+                          DataFormats.FileDrop)
+                          is not string[] paths)
+                          return;
+
+                      var formats=new HashSet<string>(
+                          StringComparer.OrdinalIgnoreCase)
+                      {
+                          ".mp3",".wav",".flac",
+                          ".m4a",".aac",".ogg",
+                          ".opus",".wma",".aiff"
+                      };
+
+                      var files=paths.Where(
+                          path=>File.Exists(path)&&
+                          formats.Contains(
+                              Path.GetExtension(path)))
+                          .ToArray();
+
+                      if(files.Length==0)
+                      {
+                          notice="No hay archivos de audio";
+                          return;
+                      }
+
+                      try
+                      {
+                          ImportDroppedMusic(files);
+
+                          RefreshLists();
+                          Save();
+
+                          RefreshPlaylistHours();
+
+                          notice="Archivos musicales agregados";
+                      }
+                      catch(Exception ex)
+                      {
+                          MessageBox.Show(
+                              this,ex.Message,
+                              "Importar musica");
+                      }
+
+                      return;
+                  }
+
+                  string source=e.Data.GetData(
+                      "DiciembrePlaylistIndex") as string;
+
+                  if(!int.TryParse(
+                      source,out int from)||
+                      from<0||from>=songs.Count)
+                      return;
+
+                  Point pt=musicList.PointToClient(
+                      new Point(e.X,e.Y));
+
+                  int target=musicList.IndexFromPoint(pt);
+
+                  if(target<0)
+                  {
+                      target=songs.Count;
+                  }
+                  else
+                  {
+                      var rect=
+                          musicList.GetItemRectangle(target);
+
+                      if(pt.Y>rect.Top+rect.Height/2)
+                          target++;
+                  }
+
+                  if(target>from)target--;
+
+                  target=Math.Clamp(
+                      target,0,songs.Count-1);
+
+                  if(from==target)return;
+
+                  lock(audio.Sync)
+                  {
+                      var song=songs[from];
+
+                      songs.RemoveAt(from);
+
+                      songs.Insert(target,song);
+                  }
+
+                  RefreshLists();
+
+                  musicList.SelectedIndex=target;
+
+                  Save();
+
+                  RefreshPlaylistHours();
+
+                  notice="Programacion reorganizada";
+              }
+
+              double TrackSeconds(
+                  object track,string name)
+              {
+                  if(track==null)return -1;
+
+                  try
+                  {
+                      var type=track.GetType();
+
+                      var flags=
+                          System.Reflection.BindingFlags.Instance|
+                          System.Reflection.BindingFlags.Public|
+                          System.Reflection.BindingFlags.NonPublic;
+
+                      object value=
+                          type.GetProperty(name,flags)
+                              ?.GetValue(track)
+                          ??type.GetField(name,flags)
+                              ?.GetValue(track);
+
+                      if(value==null)
+                      {
+                          object reader=
+                              type.GetProperty("Reader",flags)
+                                  ?.GetValue(track)
+                              ??type.GetField("Reader",flags)
+                                  ?.GetValue(track);
+
+                          if(reader is WaveStream stream)
+                          {
+                              return name=="Duration"
+                                  ?stream.TotalTime.TotalSeconds
+                                  :stream.CurrentTime.TotalSeconds;
+                          }
+
+                          return -1;
+                      }
+
+                      if(value is TimeSpan span)
+                          return span.TotalSeconds;
+
+                      return Convert.ToDouble(
+                          value,
+                          System.Globalization
+                              .CultureInfo.InvariantCulture);
+                  }
+                  catch
+                  {
+                      return -1;
+                  }
+              }
+
+              double CachedDuration(string path)
+              {
+                  if(playlistDurations.TryGetValue(
+                      path,out double seconds)&&
+                      double.IsFinite(seconds)&&
+                      seconds>0)
+                  {
+                      return seconds;
+                  }
+
+                  return -1;
+              }
+
+              void RefreshPlaylistHours()
+              {
+                  if(musicList==null||
+                      musicList.IsDisposed)
+                      return;
+
+                  var times=
+                      new DateTime?[songs.Count];
+
+                  DateTime now=DateTime.Now;
+
+                  DateTime? cursor=now;
+
+                  int first=0;
+
+                  if(current!=null&&
+                      currentSong!=null&&!adRunning)
+                  {
+                      int index=songs.IndexOf(currentSong);
+
+                      double position=
+                          TrackSeconds(current,"Position");
+
+                      double duration=
+                          TrackSeconds(current,"Duration");
+
+                      if(duration<=0)
+                          duration=CachedDuration(
+                              currentSong.Path);
+
+                      if(position>=0&&
+                          double.IsFinite(position)&&
+                          position<86400)
+                      {
+                          if(index>=0)
+                          {
+                              times[index]=
+                                  now.AddSeconds(-position);
+
+                              first=index+1;
+                          }
+
+                          if(duration>0&&
+                              duration<86400)
+                          {
+                              double remaining=
+                                  Math.Max(
+                                      0,duration-position);
+
+                              double overlap=
+                                  Math.Min(
+                                      config.Fade,remaining);
+
+                              cursor=now.AddSeconds(
+                                  remaining-overlap);
+                          }
+                          else
+                          {
+                              cursor=null;
+                          }
+                      }
+                      else
+                      {
+                          first=Math.Max(0,index+1);
+                          cursor=null;
+                      }
+                  }
+
+                  for(int i=first;i<songs.Count;i++)
+                  {
+                      times[i]=cursor;
+
+                      if(cursor==null)continue;
+
+                      double duration=
+                          CachedDuration(songs[i].Path);
+
+                      if(duration<=0||duration>=86400)
+                      {
+                          cursor=null;
+                          continue;
+                      }
+
+                      double overlap=
+                          Math.Min(
+                              config.Fade,duration);
+
+                      cursor=cursor.Value.AddSeconds(
+                          Math.Max(0,duration-overlap));
+                  }
+
+                  playlistHours=times;
+
+                  musicList.Invalidate();
+              }
+
+              string PlaylistHour(int index)
+              {
+                  if(index<0||
+                      index>=playlistHours.Length)
+                      return "--:--";
+
+                  return playlistHours[index]
+                      ?.ToString("HH:mm")??"--:--";
+              }
+
+              bool EndCommandPending()
+              {
+                  return endAfterPlaylist&&
+                      songs.Count>0&&
+                      currentSong!=null&&
+                      object.ReferenceEquals(
+                          songs[songs.Count-1],
+                          currentSong);
+              }
+
+              void ToggleEndStream()
+              {
+                  if(endAfterPlaylist)
+                  {
+                      endAfterPlaylist=false;
+
+                      notice="Cierre automatico cancelado";
+                  }
+                  else
+                  {
+                      if(songs.Count==0)
+                      {
+                          notice="Agrega canciones primero";
+                          return;
+                      }
+
+                      var result=MessageBox.Show(
+                          this,
+                          "Desconectar streaming cuando termine "+
+                          "la ultima cancion de la lista?\\n"+
+                          "La reconexion automatica tambien "+
+                          "se desactivara.",
+                          "Programar fin de transmision",
+                          MessageBoxButtons.YesNo,
+                          MessageBoxIcon.Question);
+
+                      if(result!=DialogResult.Yes)
+                          return;
+
+                      endAfterPlaylist=true;
+
+                      notice="FIN STREAM programado";
+                  }
+
+                  musicList.Invalidate();
+              }
+
+              void DrawPlaylistItem("""
+          )
+
+          # MOSTRAR HORA EN CADA FILA
+
+          patch(
+              "int titleLeft=e.Bounds.Left+34;",
+              """int titleLeft=e.Bounds.Left+88;"""
+          )
+
+          patch(
+              "34-durationWidth-10",
+              "88-durationWidth-10"
+          )
+
+          patch(
+              "mark+song.ToString(),",
+              """mark+
+                  (endAfterPlaylist&&
+                  e.Index==songs.Count-1
+                  ?"[FIN] ":"")+
+                  song.ToString(),"""
+          )
+
+          patch(
+              "PlaylistTime(song.Path),",
+              "PlaylistTime(song.Path),"
+          )
+
+          patch(
+              """TextRenderer.DrawText(
+                      e.Graphics,
+                      mark+""",
+              """var hourBounds=new Rectangle(
+                      e.Bounds.Left+30,
+                      e.Bounds.Top,
+                      52,
+                      e.Bounds.Height);
+
+                  TextRenderer.DrawText(
+                      e.Graphics,
+                      PlaylistHour(e.Index),
+                      e.Font??Font,
+                      hourBounds,
+                      Color.FromArgb(255,210,120),
+                      flags|
+                      TextFormatFlags.HorizontalCenter);
+
+                  TextRenderer.DrawText(
+                      e.Graphics,
+                      mark+"""
+          )
+
+          # ACTUALIZAR HORARIOS CADA SEGUNDO
+
+          rx(
+              r'void\s+TickStudio\s*\(\s*\)\s*\{',
+              """void TickStudio()
+              {
+                  long scheduleNow=
+                      Environment.TickCount64;
+
+                  if(scheduleNow-lastScheduleRefresh>=1000)
+                  {
+                      lastScheduleRefresh=scheduleNow;
+
+                      RefreshPlaylistHours();
+                  }
+              """
+          )
+
+          # BOTON PARA FIN DE STREAMING
+
+          patch(
+              "ClearPlaylist,red,145);",
+              """ClearPlaylist,red,145);
+
+                  Btn(musicButtons,
+                      "FIN STREAM",
+                      ToggleEndStream,red,120);"""
+          )
+
+          # EVITAR CROSSFADE HACIA EL INICIO DE LA LISTA
+
+          patch(
+              "songs.Count==0||fade.Value==0",
+              """songs.Count==0||fade.Value==0||
+                  EndCommandPending()"""
+          )
+
+          # EJECUTAR CIERRE CUANDO TERMINE LA ULTIMA PISTA
+
+          rx(
+              r'void\s+AdvanceMusic\s*\(\s*\)\s*\{'
+              r'\s*Song\s+song\s*=\s*Successor\(\);',
+              """void AdvanceMusic()
+              {
+                  bool finishStream=EndCommandPending();
+
+                  Song song=finishStream
+                      ?null
+                      :Successor();"""
+          )
+
+          patch(
+              'notice="Lista vacia: agrega musica";',
+              """if(finishStream)
+                  {
+                      endAfterPlaylist=false;
+
+                      DisconnectRadio();
+
+                      notice="FIN STREAM ejecutado";
+                  }
+                  else
+                  {
+                      notice="Lista vacia: agrega musica";
+                  }"""
+          )
+
+          # CANCELAR COMANDO AL LIMPIAR LA LISTA
+
+          rx(
+              r'(lock\(audio\.Sync\)\s*\{)\s*'
+              r'songs\.Clear\(\);',
+              """lock(audio.Sync)
+                  {
+                      endAfterPlaylist=false;
+
+                      songs.Clear();"""
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          p=Path("pc/DiciembreStudio.csproj")
+
+          s=p.read_text(encoding="utf-8-sig")
+
+          s=s.replace(
+              "<Version>1.3.2</Version>",
+              "<Version>1.4.0</Version>"
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          print("Diciembre Studio PC 1.4 preparado")
+          '@ | Set-Content patch_pc140.py -Encoding UTF8
+
+          python patch_pc140.py
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Compilar Studio PC 1.4
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o "$PWD/publish"
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Crear instalador PC 1.4
+        shell: pwsh
+        run: |
+          & ./instalador140.ps1
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.4
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.4
+          path: publish/
+          if-no-files-found: error
 

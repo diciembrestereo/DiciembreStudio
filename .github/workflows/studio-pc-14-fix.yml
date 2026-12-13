@@ -1,1 +1,297 @@
+name: Diciembre Studio PRO PC 1.4 Corregido
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-14-fix.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar base funcional 1.3.2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          function Get-RepairStep($file,$start,$end) {
+            $lines=Get-Content $file -Encoding UTF8
+
+            $a=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $start
+              } | Select-Object -First 1
+
+            $b=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $end
+              } | Select-Object -First 1
+
+            if ($null -eq $a -or $null -eq $b) {
+              throw "Paso no encontrado: $start"
+            }
+
+            return (
+              $lines[($a+3)..($b-1)] |
+              ForEach-Object {
+                $_ -replace '^ {10}', ''
+              }
+            ) -join "`n"
+          }
+
+          $file=".github/workflows/studio-pc-14.yml"
+
+          $base=Get-RepairStep $file `
+            "- name: Recuperar Studio PC 1.3.2" `
+            "- name: Programacion y automatizacion"
+
+          & ([scriptblock]::Create($base))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $update=Get-RepairStep $file `
+            "- name: Programacion y automatizacion" `
+            "- name: Compilar Studio PC 1.4"
+
+          $match=[regex]::Match(
+            $update,
+            "(?ms)^@'\r?\n(.*?)\r?\n'@"
+          )
+
+          if (!$match.Success) {
+            throw "No se encontro el codigo Python"
+          }
+
+          $match.Groups[1].Value |
+            Set-Content patch_pc140.py -Encoding UTF8
+
+      - name: Corregir importador musical
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import re
+
+          p=Path("patch_pc140.py")
+          code=p.read_text(encoding="utf-8-sig")
+
+          # CORREGIR IMPORTADOR
+
+          a=code.index(
+              "# REUTILIZAR EL IMPORTADOR ORIGINAL"
+          )
+
+          b=code.index(
+              "# ARRASTRAR ARCHIVOS Y ORDENAR LISTA",
+              a
+          )
+
+          replacement=r'''
+          # IMPORTADOR COMPATIBLE
+
+          def closing_brace(code,start):
+              depth=0
+
+              for i in range(start,len(code)):
+                  if code[i]=="{":
+                      depth+=1
+                  elif code[i]=="}":
+                      depth-=1
+
+                      if depth==0:
+                          return i
+
+              raise RuntimeError(
+                  "Cierre de metodo no encontrado"
+              )
+
+          m=re.search(
+              r'void\s+AddMusic\s*\(\s*\)\s*\{',
+              s
+          )
+
+          if not m:
+              raise RuntimeError(
+                  "No se encontro AddMusic"
+              )
+
+          a=m.end()-1
+          b=closing_brace(s,a)
+
+          body=s[a+1:b]
+
+          print("IMPORTADOR ORIGINAL:")
+          print(body)
+
+          names=set(re.findall(
+              r'\b(\w+)\s*\.\s*FileNames\b',
+              body
+          ))
+
+          changed=0
+
+          for dialog in names:
+              prefix=(
+                  r'\b'+re.escape(dialog)+r'\s*\.\s*'
+              )
+
+              modified,n=re.subn(
+                  prefix+
+                  r'ShowDialog\s*\([^()]*\)',
+                  '__dropAccepted',
+                  body
+              )
+
+              if n==0:
+                  continue
+
+              modified=re.sub(
+                  prefix+r'FileNames\b',
+                  'droppedPaths',
+                  modified
+              )
+
+              modified=re.sub(
+                  prefix+r'FileName\b',
+                  'droppedPaths[0]',
+                  modified
+              )
+
+              body=modified
+              changed+=n
+
+          if changed==0:
+              raise RuntimeError(
+                  "No se pudo adaptar AddMusic. "
+                  "Revisar importador mostrado arriba."
+              )
+
+          imported=(
+              "\nvoid ImportDroppedMusic("
+              "string[] droppedPaths)\n"
+              "{\n"
+              "if(droppedPaths==null||"
+              "droppedPaths.Length==0)return;\n"
+              "DialogResult __dropAccepted="
+              "DialogResult.OK;\n"
+              +body+
+              "\n}\n"
+          )
+
+          s=s[:b+1]+imported+s[b+1:]
+
+          print("Importador adaptado correctamente")
+
+          '''
+
+          code=code[:a]+replacement+code[b:]
+
+          # TOLERAR DIFERENCIAS DE ESPACIOS
+
+          a=code.index("def patch(old,new):")
+          b=code.index("def rx(pattern,new):",a)
+
+          replacement=r'''
+          def patch(old,new):
+              global s
+
+              if old in s:
+                  s=s.replace(old,new,1)
+                  return
+
+              parts=re.split(
+                  r'\s+',old.strip()
+              )
+
+              pattern=r'\s+'.join(
+                  re.escape(part)
+                  for part in parts
+              )
+
+              s,n=re.subn(
+                  pattern,
+                  lambda m:new,
+                  s,
+                  count=1
+              )
+
+              if n!=1:
+                  raise RuntimeError(
+                      "No encontrado: "+old
+                  )
+
+          '''
+
+          code=code[:a]+replacement+code[b:]
+
+          p.write_text(
+              code,
+              encoding="utf-8"
+          )
+
+          print("Reparacion aplicada al codigo")
+          '@ | Set-Content repair140.py -Encoding UTF8
+
+          python repair140.py
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          python patch_pc140.py
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Compilar Studio PC 1.4 corregido
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o "$PWD/publish"
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Crear instalador corregido
+        shell: pwsh
+        run: |
+          & ./instalador140.ps1
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Subir instalador corregido
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.4-Corregido
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.4-Corregido
+          path: publish/
+          if-no-files-found: error
 

@@ -1,1 +1,619 @@
+name: Diciembre Studio PRO PC 1.4.1
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-141.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar Studio PC 1.4 funcional
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          function Read-UpdatePart($file,$start,$end) {
+            $lines=Get-Content $file -Encoding UTF8
+
+            $a=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $start
+              } | Select-Object -First 1
+
+            $b=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $end
+              } | Select-Object -First 1
+
+            if ($null -eq $a -or $null -eq $b) {
+              throw "Paso no encontrado: $start"
+            }
+
+            return (
+              $lines[($a+3)..($b-1)] |
+              ForEach-Object {
+                $_ -replace '^ {10}', ''
+              }
+            ) -join "`n"
+          }
+
+          $file=".github/workflows/studio-pc-14-fix.yml"
+
+          $base=Read-UpdatePart $file `
+            "- name: Recuperar base funcional 1.3.2" `
+            "- name: Corregir importador Pick"
+
+          & ([scriptblock]::Create($base))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $update=Read-UpdatePart $file `
+            "- name: Corregir importador Pick" `
+            "- name: Compilar Studio PC 1.4 corregido"
+
+          & ([scriptblock]::Create($update))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $installer=Get-Content `
+            instalador140.ps1 -Raw
+
+          $installer.Replace("1.4.0","1.4.1") |
+            Set-Content instalador141.ps1 -Encoding UTF8
+
+      - name: Estabilidad y arrastre de archivos
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import re
+
+          p=Path("pc/Program.cs")
+          s=p.read_text(encoding="utf-8-sig")
+
+          def patch(old,new):
+              global s
+
+              if old in s:
+                  s=s.replace(old,new,1)
+                  return
+
+              pattern=r'\s+'.join(
+                  re.escape(part)
+                  for part in re.split(
+                      r'\s+',old.strip())
+              )
+
+              rx(pattern,new)
+
+          def rx(pattern,new):
+              global s
+
+              s,n=re.subn(
+                  pattern,lambda m:new,
+                  s,count=1
+              )
+
+              if n!=1:
+                  raise RuntimeError(
+                      "No encontrado: "+pattern
+                  )
+
+          # VERSION
+
+          patch(
+              "DICIEMBRE STUDIO PRO PC 1.4",
+              "DICIEMBRE STUDIO PRO PC 1.4.1"
+          )
+
+          # ESTADO VISUAL DE LA PROGRAMACION
+
+          patch(
+              "bool durationBusy=false;",
+              """bool durationBusy=false;
+
+              Song playlistPaintCurrent;
+              Song playlistPaintNext;"""
+          )
+
+          # CONSERVAR LA POSICION DE LA LISTA
+
+          rx(
+              r'void\s+RefreshLists\s*\(\s*\)\s*\{',
+              """void RefreshLists()
+              {
+                  if(musicList==null||
+                      musicList.IsDisposed||
+                      !musicList.IsHandleCreated)
+                  {
+                      RefreshListsCore();
+                      return;
+                  }
+
+                  int oldTop=
+                      musicList.Items.Count>0
+                      ?musicList.TopIndex:0;
+
+                  musicList.BeginUpdate();
+
+                  try
+                  {
+                      RefreshListsCore();
+                  }
+                  finally
+                  {
+                      if(musicList.Items.Count>0)
+                      {
+                          int top=Math.Clamp(
+                              oldTop,0,
+                              musicList.Items.Count-1);
+
+                          if(musicList.TopIndex!=top)
+                              musicList.TopIndex=top;
+                      }
+
+                      musicList.EndUpdate();
+                  }
+
+                  RefreshPlaylistHours();
+              }
+
+              void RefreshListsCore()
+              {"""
+          )
+
+          # REDIBUJAR SOLO CUANDO CAMBIEN LAS HORAS
+
+          rx(
+              r'playlistHours\s*=\s*times\s*;'
+              r'\s*musicList\.Invalidate\(\);',
+              """UpdatePlaylistVisuals(times);"""
+          )
+
+          patch(
+              "string PlaylistHour(int index)",
+              """long PlaylistMinute(DateTime? value)
+              {
+                  return value.HasValue
+                      ?value.Value.Ticks/
+                        TimeSpan.TicksPerMinute
+                      :-1;
+              }
+
+              void UpdatePlaylistVisuals(
+                  DateTime?[] times)
+              {
+                  var oldTimes=playlistHours;
+
+                  Song oldCurrent=
+                      playlistPaintCurrent;
+
+                  Song oldNext=
+                      playlistPaintNext;
+
+                  playlistPaintCurrent=
+                      current!=null&&!adRunning
+                      ?currentSong:null;
+
+                  playlistPaintNext=
+                      songs.Count>0
+                      ?(nextSong??Successor())
+                      :null;
+
+                  playlistHours=times;
+
+                  if(musicList==null||
+                      musicList.IsDisposed||
+                      !musicList.IsHandleCreated||
+                      musicList.Items.Count==0)
+                      return;
+
+                  int first=Math.Max(
+                      0,musicList.TopIndex);
+
+                  int visible=
+                      musicList.ClientSize.Height/
+                      Math.Max(1,musicList.ItemHeight)+2;
+
+                  int end=Math.Min(
+                      Math.Min(
+                          musicList.Items.Count,
+                          songs.Count),
+                      first+visible);
+
+                  for(int i=first;i<end;i++)
+                  {
+                      var song=songs[i];
+
+                      long before=
+                          i<oldTimes.Length
+                          ?PlaylistMinute(oldTimes[i])
+                          :-1;
+
+                      long after=
+                          i<times.Length
+                          ?PlaylistMinute(times[i])
+                          :-1;
+
+                      bool oldA=
+                          object.ReferenceEquals(
+                              song,oldCurrent);
+
+                      bool newA=
+                          object.ReferenceEquals(
+                              song,playlistPaintCurrent);
+
+                      bool oldB=
+                          object.ReferenceEquals(
+                              song,oldNext);
+
+                      bool newB=
+                          object.ReferenceEquals(
+                              song,playlistPaintNext);
+
+                      if(before!=after||
+                          oldA!=newA||
+                          oldB!=newB)
+                      {
+                          musicList.Invalidate(
+                              musicList.GetItemRectangle(i));
+                      }
+                  }
+              }
+
+              void InvalidatePlaylistPath(string path)
+              {
+                  if(musicList==null||
+                      musicList.IsDisposed||
+                      !musicList.IsHandleCreated||
+                      musicList.Items.Count==0)
+                      return;
+
+                  int first=Math.Max(
+                      0,musicList.TopIndex);
+
+                  int visible=
+                      musicList.ClientSize.Height/
+                      Math.Max(1,musicList.ItemHeight)+2;
+
+                  int end=Math.Min(
+                      Math.Min(
+                          musicList.Items.Count,
+                          songs.Count),
+                      first+visible);
+
+                  for(int i=first;i<end;i++)
+                  {
+                      if(string.Equals(
+                          songs[i].Path,path,
+                          StringComparison.OrdinalIgnoreCase))
+                      {
+                          musicList.Invalidate(
+                              musicList.GetItemRectangle(i));
+                      }
+                  }
+              }
+
+              string PlaylistHour(int index)"""
+          )
+
+          # EVITAR CALCULAR EL SIGUIENTE TEMA
+          # EN CADA FILA DIBUJADA
+
+          rx(
+              r'bool\s+onAir\s*=\s*'
+              r'!adRunning\s*&&\s*'
+              r'current\s*!=\s*null\s*&&\s*'
+              r'song\s*==\s*currentSong\s*;',
+              """bool onAir=
+                  object.ReferenceEquals(
+                      song,playlistPaintCurrent);"""
+          )
+
+          rx(
+              r'bool\s+upcoming\s*=\s*'
+              r'!onAir\s*&&\s*'
+              r'song\s*==\s*'
+              r'\(nextSong\s*\?\?\s*Successor\(\)\)'
+              r'\s*;',
+              """bool upcoming=
+                  !onAir&&object.ReferenceEquals(
+                      song,playlistPaintNext);"""
+          )
+
+          # ACTUALIZAR SOLO LA DURACION
+          # DEL ARCHIVO QUE ACABA DE LEERSE
+
+          rx(
+              r'playlistDurations\[path\]\s*'
+              r'=\s*duration\s*;'
+              r'\s*musicList\.Invalidate\(\);',
+              """playlistDurations[path]=duration;
+
+                  InvalidatePlaylistPath(path);"""
+          )
+
+          # ELIMINAR REDIBUJADO DUPLICADO
+
+          rx(
+              r'QueuePlaylistDurations\(\);'
+              r'\s*musicList\.Invalidate\(\);',
+              """QueuePlaylistDurations();"""
+          )
+
+          # MENOS ACTUALIZACIONES DE HORARIO
+
+          patch(
+              "scheduleNow-lastScheduleRefresh>=1000",
+              "scheduleNow-lastScheduleRefresh>=2000"
+          )
+
+          # NUEVAS ZONAS PARA SOLTAR MUSICA
+
+          patch(
+              "ToggleEndStream,red,120);",
+              """ToggleEndStream,red,120);
+
+                  EnableFileDropZone(musicButtons);"""
+          )
+
+          patch(
+              "musicList.DragDrop+=PlaylistDrop;",
+              """musicList.DragDrop+=PlaylistDrop;
+
+                  musicList.KeyDown+=(_,e)=>{
+                      if(e.Control&&e.KeyCode==Keys.V)
+                      {
+                          try
+                          {
+                              if(Clipboard.ContainsFileDropList())
+                              {
+                                  var paths=Clipboard
+                                      .GetFileDropList()
+                                      .Cast<string>()
+                                      .ToArray();
+
+                                  AcceptExternalFiles(paths);
+                              }
+                          }
+                          catch(Exception ex)
+                          {
+                              notice=ex.Message;
+                          }
+
+                          e.Handled=true;
+                          e.SuppressKeyPress=true;
+                      }
+                  };"""
+          )
+
+          # IMPORTADOR CENTRAL DE ARCHIVOS
+
+          patch(
+              "void PlaylistDragOver(",
+              """void AcceptExternalFiles(string[] paths)
+              {
+                  if(paths==null||paths.Length==0)
+                      return;
+
+                  var formats=new HashSet<string>(
+                      StringComparer.OrdinalIgnoreCase)
+                  {
+                      ".mp3",".wav",".flac",
+                      ".m4a",".aac",".ogg",
+                      ".opus",".wma",".aiff",
+                      ".aif"
+                  };
+
+                  var files=paths.Where(
+                      path=>File.Exists(path)&&
+                      formats.Contains(
+                          Path.GetExtension(path)))
+                      .ToArray();
+
+                  if(files.Length==0)
+                  {
+                      notice="No hay archivos musicales compatibles";
+                      return;
+                  }
+
+                  try
+                  {
+                      ImportDroppedMusic(files);
+
+                      RefreshLists();
+
+                      Save();
+
+                      notice=files.Length+
+                          " canciones agregadas desde Windows";
+                  }
+                  catch(Exception ex)
+                  {
+                      MessageBox.Show(
+                          this,ex.Message,
+                          "Agregar canciones");
+                  }
+              }
+
+              void EnableFileDropZone(Control control)
+              {
+                  control.AllowDrop=true;
+
+                  control.DragEnter+=ExternalDragOver;
+                  control.DragOver+=ExternalDragOver;
+
+                  control.DragDrop+=(_,e)=>{
+                      if(e.Data==null)return;
+
+                      if(e.Data.GetData(
+                          DataFormats.FileDrop)
+                          is string[] paths)
+                      {
+                          e.Effect=
+                              DragDropEffects.Copy;
+
+                          AcceptExternalFiles(paths);
+                      }
+                  };
+
+                  foreach(Control child in control.Controls)
+                  {
+                      EnableFileDropZone(child);
+                  }
+              }
+
+              void ExternalDragOver(
+                  object sender,DragEventArgs e)
+              {
+                  e.Effect=DragDropEffects.None;
+
+                  if(e.Data!=null&&
+                      e.Data.GetDataPresent(
+                          DataFormats.FileDrop)&&
+                      (e.AllowedEffect&
+                          DragDropEffects.Copy)!=0)
+                  {
+                      e.Effect=DragDropEffects.Copy;
+                  }
+              }
+
+              void PlaylistDragOver("""
+          )
+
+          # CORREGIR LA RECEPCION DE ARCHIVOS
+          # EN LA LISTA PRINCIPAL
+
+          a=s.index("void PlaylistDrop(")
+
+          b=s.index(
+              "string source=e.Data.GetData(",
+              a
+          )
+
+          s=s[:a]+"""
+              void PlaylistDrop(
+                  object sender,DragEventArgs e)
+              {
+                  if(e.Data==null)return;
+
+                  if(e.Data.GetDataPresent(
+                      DataFormats.FileDrop))
+                  {
+                      if(e.Data.GetData(
+                          DataFormats.FileDrop)
+                          is string[] paths)
+                      {
+                          e.Effect=
+                              DragDropEffects.Copy;
+
+                          AcceptExternalFiles(paths);
+                      }
+
+                      return;
+                  }
+
+          """+s[b:]
+
+          # RESPETAR EL AREA NATURAL DE ARRASTRE
+
+          rx(
+              r'if\(Math\.Abs\(\s*'
+              r'e\.X-playlistDragOrigin\.X\)<6&&'
+              r'\s*Math\.Abs\(\s*'
+              r'e\.Y-playlistDragOrigin\.Y\)<6\)'
+              r'\s*return;',
+              """var dragSize=
+                  SystemInformation.DragSize;
+
+                  var dragRect=new Rectangle(
+                      playlistDragOrigin.X-
+                          dragSize.Width/2,
+                      playlistDragOrigin.Y-
+                          dragSize.Height/2,
+                      dragSize.Width,
+                      dragSize.Height);
+
+                  if(dragRect.Contains(e.Location))
+                      return;"""
+          )
+
+          # GUARDAR
+
+          p.write_text(s,encoding="utf-8")
+
+          p=Path("pc/DiciembreStudio.csproj")
+
+          s=p.read_text(encoding="utf-8-sig")
+
+          s=s.replace(
+              "<Version>1.4.0</Version>",
+              "<Version>1.4.1</Version>"
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          print("Studio PC 1.4.1 preparado")
+          '@ | Set-Content patch_pc141.py -Encoding UTF8
+
+          python patch_pc141.py
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Compilar Studio PC 1.4.1
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o "$PWD/publish"
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Crear instalador PC 1.4.1
+        shell: pwsh
+        run: |
+          & ./instalador141.ps1
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.4.1
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.4.1
+          path: publish/
+          if-no-files-found: error
 

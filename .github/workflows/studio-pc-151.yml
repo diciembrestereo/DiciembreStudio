@@ -1,1 +1,910 @@
+name: Diciembre Studio PRO PC 1.5.1
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-151.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar Studio PC 1.5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference="Stop"
+
+          function Read-Part151($file,$start,$end) {
+            $lines=Get-Content $file -Encoding UTF8
+
+            $a=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $start
+              } | Select-Object -First 1
+
+            $b=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $end
+              } | Select-Object -First 1
+
+            if ($null -eq $a -or $null -eq $b) {
+              throw "Paso no encontrado: $start"
+            }
+
+            return (
+              $lines[($a+3)..($b-1)] |
+              ForEach-Object {
+                $_ -replace '^ {10}', ''
+              }
+            ) -join "`n"
+          }
+
+          $file=".github/workflows/studio-pc-15-fix.yml"
+
+          $base=Read-Part151 $file `
+            "- name: Recuperar base funcional 1.4.2" `
+            "- name: Corregir Deck B y compatibilidad"
+
+          & ([scriptblock]::Create($base))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $update=Read-Part151 $file `
+            "- name: Corregir Deck B y compatibilidad" `
+            "- name: Compilar Studio PC 1.5 corregido"
+
+          & ([scriptblock]::Create($update))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $installer=Get-Content `
+            instalador150.ps1 -Raw
+
+          $installer.Replace("1.5.0","1.5.1") |
+            Set-Content instalador151.ps1 -Encoding UTF8
+
+      - name: Preescucha y atajos profesionales
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import re
+
+          p=Path("pc/Program.cs")
+          s=p.read_text(encoding="utf-8-sig")
+
+          def rx(pattern,new):
+              global s
+
+              s,n=re.subn(
+                  pattern,lambda m:new,
+                  s,count=1
+              )
+
+              if n!=1:
+                  raise RuntimeError(
+                      "No encontrado: "+pattern
+                  )
+
+          # VERSION
+
+          rx(
+              r'DICIEMBRE STUDIO PRO PC 1\.5',
+              "DICIEMBRE STUDIO PRO PC 1.5.1"
+          )
+
+          # VARIABLES
+
+          rx(
+              r'bool\s+v15PreConfirmed\s*;',
+              """
+              bool v15PreConfirmed;
+
+              Form v151PreviewForm;
+
+              Label v151PreviewTitle;
+
+              CheckBox v151GlobalCheck;
+
+              V151Hotkeys v151HotkeyWindow;
+
+              readonly HashSet<Keys>
+                  v151Pressed=new();
+              """
+          )
+
+          # PREESCUCHA DESDE CUALQUIER ARCHIVO
+
+          a=s.index("void V15StartPre()")
+          b=s.index("void V15StopPre()",a)
+
+          section=s[a:b]
+
+          section=section.replace(
+              "void V15StartPre()",
+              """
+              void V15StartPre()
+              {
+                  int index=musicList.SelectedIndex;
+
+                  if(index<0||index>=songs.Count||
+                      V15IsCommand(songs[index]))
+                  {
+                      v15PreStatus.Text=
+                          "Selecciona una cancion";
+
+                      return;
+                  }
+
+                  V151Preview(songs[index].Path);
+              }
+
+              void V151StartPrePath(string path)
+              """,1
+          )
+
+          start=section.index(
+              "void V151StartPrePath"
+          )
+
+          m=re.search(
+              r'int\s+index\s*=\s*'
+              r'musicList\.SelectedIndex\s*;',
+              section[start:]
+          )
+
+          if not m:
+              raise RuntimeError(
+                  "Seleccion original no localizada"
+              )
+
+          x=start+m.start()
+
+          m=re.search(
+              r'\btry\s*\{',
+              section[x:]
+          )
+
+          if not m:
+              raise RuntimeError(
+                  "Motor de preescucha no localizado"
+              )
+
+          y=x+m.start()
+
+          section=section[:x]+"""
+                  if(string.IsNullOrWhiteSpace(path)||
+                      !File.Exists(path)||
+                      !V142AudioFile(path))
+                  {
+                      v15PreStatus.Text=
+                          "Archivo no disponible";
+
+                      return;
+                  }
+
+          """+section[y:]
+
+          section=section.replace(
+              "songs[index].Path);",
+              "path);"
+          )
+
+          # Restaurar la llamada del selector
+          # de la programacion musical.
+
+          section=section.replace(
+              "V151Preview(path);",
+              "V151Preview(songs[index].Path);",
+              1
+          )
+
+          section,n=re.subn(
+              r'new\s+AudioFileReader\s*'
+              r'\(\s*songs\[index\]\.Path\s*\)',
+              "new AudioFileReader(path)",
+              section
+          )
+
+          section=section.replace(
+              "songs[index].ToString()",
+              "Path.GetFileNameWithoutExtension(path)"
+          )
+
+          s=s[:a]+section+s[b:]
+
+          # INSTALAR MENU Y ATAJOS AL ABRIR
+
+          rx(
+              r'V15RefreshDevices\(\);',
+              """
+              V15RefreshDevices();
+
+              V151Install();
+              """
+          )
+
+          # FUNCIONES NUEVAS
+
+          methods=r"""
+
+              void V151Install()
+              {
+                  KeyPreview=true;
+
+                  V151ContextMenu(
+                      musicList,
+                      V151MusicPath);
+
+                  V151ContextMenu(
+                      folderList,
+                      V151FolderPath);
+
+                  KeyDown+=(_,e)=>{
+                      if(e.Modifiers!=Keys.None||
+                          !V151IsShortcut(e.KeyCode))
+                          return;
+
+                      e.Handled=true;
+
+                      if(v151Pressed.Add(e.KeyCode))
+                          V151Action(e.KeyCode);
+                  };
+
+                  KeyUp+=(_,e)=>{
+                      v151Pressed.Remove(e.KeyCode);
+                  };
+
+                  Deactivate+=(_,_)=>{
+                      v151Pressed.Clear();
+                  };
+
+                  var button=V15Buttons(this)
+                      .FirstOrDefault(b=>
+                          b.Text=="CONSOLA FLOTANTE");
+
+                  if(button!=null&&
+                      button.Parent!=null)
+                  {
+                      v151GlobalCheck=new CheckBox
+                      {
+                          Text=
+                              "Atajos globales Ctrl + Alt + F2-F5",
+                          ForeColor=Color.White,
+                          Width=320,
+                          Height=35
+                      };
+
+                      button.Parent.Controls.Add(
+                          v151GlobalCheck);
+
+                      button.Parent.Controls.SetChildIndex(
+                          v151GlobalCheck,1);
+
+                      v151GlobalCheck.CheckedChanged+=
+                          (_,_)=>V151RegisterHotkeys();
+                  }
+
+                  HandleCreated+=(_,_)=>{
+                      V151RegisterHotkeys();
+                  };
+
+                  HandleDestroyed+=(_,_)=>{
+                      V151ReleaseHotkeys();
+                  };
+
+                  FormClosed+=(_,_)=>{
+                      V151ReleaseHotkeys();
+                  };
+              }
+
+              static bool V151IsShortcut(Keys key)
+              {
+                  return key==Keys.F2||
+                      key==Keys.F3||
+                      key==Keys.F4||
+                      key==Keys.F5;
+              }
+
+              void V151Action(Keys key)
+              {
+                  if(closing)return;
+
+                  switch(key)
+                  {
+                      case Keys.F2:
+                          V15ClickButton(
+                              "REINICIAR + SUBIR");
+                          break;
+
+                      case Keys.F3:
+                          V15ClickButton(
+                              "SIGUIENTE");
+                          break;
+
+                      case Keys.F4:
+                          V15ClickButton(
+                              "BAJAR MUSICA");
+                          break;
+
+                      case Keys.F5:
+                          V15ClickButton(
+                              "SUBIR MUSICA");
+                          break;
+                  }
+              }
+
+              // ATAJOS GLOBALES DE WINDOWS
+
+              sealed class V151Hotkeys:
+                  NativeWindow,IDisposable
+              {
+                  const int BaseId=0x5150;
+
+                  readonly Action<Keys> action;
+
+                  readonly List<int> registered=new();
+
+                  [System.Runtime.InteropServices.DllImport(
+                      "user32.dll",SetLastError=true)]
+                  static extern bool RegisterHotKey(
+                      IntPtr window,int id,
+                      uint modifiers,uint key);
+
+                  [System.Runtime.InteropServices.DllImport(
+                      "user32.dll",SetLastError=true)]
+                  static extern bool UnregisterHotKey(
+                      IntPtr window,int id);
+
+                  public V151Hotkeys(
+                      IntPtr handle,
+                      Action<Keys> callback)
+                  {
+                      action=callback;
+
+                      AssignHandle(handle);
+                  }
+
+                  public bool Register()
+                  {
+                      for(int i=0;i<4;i++)
+                      {
+                          int id=BaseId+i;
+
+                          uint key=(uint)(
+                              (int)Keys.F2+i);
+
+                          // CTRL + ALT + NOREPEAT
+
+                          if(!RegisterHotKey(
+                              Handle,id,0x4003,key))
+                              return false;
+
+                          registered.Add(id);
+                      }
+
+                      return true;
+                  }
+
+                  protected override void WndProc(
+                      ref Message m)
+                  {
+                      if(m.Msg==0x0312)
+                      {
+                          int id=m.WParam.ToInt32();
+
+                          if(registered.Contains(id))
+                          {
+                              action((Keys)(
+                                  (int)Keys.F2+
+                                  id-BaseId));
+
+                              return;
+                          }
+                      }
+
+                      base.WndProc(ref m);
+                  }
+
+                  public void Dispose()
+                  {
+                      if(Handle!=IntPtr.Zero)
+                      {
+                          foreach(int id in registered)
+                          {
+                              UnregisterHotKey(
+                                  Handle,id);
+                          }
+
+                          ReleaseHandle();
+                      }
+
+                      registered.Clear();
+                  }
+              }
+
+              void V151ReleaseHotkeys()
+              {
+                  v151HotkeyWindow?.Dispose();
+
+                  v151HotkeyWindow=null;
+              }
+
+              void V151RegisterHotkeys()
+              {
+                  V151ReleaseHotkeys();
+
+                  if(v151GlobalCheck==null||
+                      !v151GlobalCheck.Checked||
+                      !IsHandleCreated||
+                      closing)
+                      return;
+
+                  try
+                  {
+                      v151HotkeyWindow=
+                          new V151Hotkeys(
+                              Handle,V151Action);
+
+                      if(!v151HotkeyWindow.Register())
+                      {
+                          V151ReleaseHotkeys();
+
+                          v151GlobalCheck.Checked=false;
+
+                          notice=
+                              "Atajo ocupado por otro programa";
+
+                          return;
+                      }
+
+                      notice="Atajos globales activos";
+                  }
+                  catch(Exception ex)
+                  {
+                      V151ReleaseHotkeys();
+
+                      v151GlobalCheck.Checked=false;
+
+                      notice=ex.Message;
+                  }
+              }
+
+              // CLIC DERECHO EN LA PROGRAMACION
+
+              string V151MusicPath()
+              {
+                  int i=musicList.SelectedIndex;
+
+                  if(i<0||i>=songs.Count||
+                      V15IsCommand(songs[i]))
+                      return null;
+
+                  return songs[i].Path;
+              }
+
+              // CLIC DERECHO EN CARPETAS
+
+              string V151FolderPath()
+              {
+                  object item=folderList.SelectedItem;
+
+                  if(item==null)return null;
+
+                  try
+                  {
+                      var flags=
+                          System.Reflection.BindingFlags.Instance|
+                          System.Reflection.BindingFlags.Public|
+                          System.Reflection.BindingFlags.NonPublic;
+
+                      foreach(string name in new[]{
+                          "Path","FullPath",
+                          "FilePath","FullName"
+                      })
+                      {
+                          object value=
+                              item.GetType()
+                              .GetProperty(name,flags)
+                              ?.GetValue(item)
+                              ??item.GetType()
+                              .GetField(name,flags)
+                              ?.GetValue(item);
+
+                          if(value is string path&&
+                              File.Exists(path))
+                              return path;
+                      }
+
+                      string text=item.ToString();
+
+                      if(File.Exists(text))
+                          return text;
+
+                      if(!string.IsNullOrWhiteSpace(
+                          folderPath))
+                      {
+                          string path=Path.Combine(
+                              folderPath,text);
+
+                          if(File.Exists(path))
+                              return path;
+                      }
+                  }
+                  catch{}
+
+                  return null;
+              }
+
+              void V151ContextMenu(
+                  ListBox list,Func<string> getPath)
+              {
+                  if(list==null)return;
+
+                  var menu=list.ContextMenuStrip
+                      ??new ContextMenuStrip();
+
+                  var preview=new ToolStripMenuItem(
+                      "Preescuchar cancion");
+
+                  var stop=new ToolStripMenuItem(
+                      "Detener preescucha");
+
+                  preview.Click+=(_,_)=>{
+                      string path=getPath();
+
+                      if(!string.IsNullOrWhiteSpace(path))
+                          V151Preview(path);
+                  };
+
+                  stop.Click+=(_,_)=>{
+                      V15StopPre();
+
+                      v151PreviewForm?.Close();
+                  };
+
+                  list.MouseDown+=(_,e)=>{
+                      if(e.Button==MouseButtons.Right)
+                      {
+                          int index=list.IndexFromPoint(
+                              e.Location);
+
+                          if(index>=0)
+                              list.SelectedIndex=index;
+                          else
+                              list.ClearSelected();
+                      }
+                  };
+
+                  menu.Opening+=(_,_)=>{
+                      string path=getPath();
+
+                      preview.Enabled=
+                          !string.IsNullOrWhiteSpace(path)
+                          &&File.Exists(path)
+                          &&V142AudioFile(path);
+
+                      stop.Enabled=
+                          v15PreOutput!=null;
+                  };
+
+                  menu.Items.Insert(0,preview);
+
+                  menu.Items.Insert(1,stop);
+
+                  list.ContextMenuStrip=menu;
+              }
+
+              // REPRODUCTOR PRIVADO
+
+              void V151Preview(string path)
+              {
+                  V151StartPrePath(path);
+
+                  if(v15PreOutput==null||
+                      v15PreReader==null)
+                  {
+                      MessageBox.Show(
+                          this,
+                          v15PreStatus.Text,
+                          "Preescucha privada");
+
+                      return;
+                  }
+
+                  if(v151PreviewForm!=null&&
+                      !v151PreviewForm.IsDisposed)
+                  {
+                      v151PreviewTitle.Text=
+                          Path.GetFileNameWithoutExtension(
+                              path);
+
+                      v151PreviewForm.Activate();
+
+                      return;
+                  }
+
+                  var window=new Form
+                  {
+                      Text="Diciembre - Preescucha privada",
+
+                      Size=new Size(445,250),
+
+                      MinimumSize=new Size(400,230),
+
+                      FormBorderStyle=
+                          FormBorderStyle.SizableToolWindow,
+
+                      StartPosition=
+                          FormStartPosition.CenterParent,
+
+                      ShowInTaskbar=false,
+
+                      BackColor=Color.FromArgb(
+                          15,23,32),
+
+                      ForeColor=Color.White
+                  };
+
+                  v151PreviewForm=window;
+
+                  var panel=Flow();
+
+                  panel.FlowDirection=
+                      FlowDirection.TopDown;
+
+                  panel.WrapContents=false;
+
+                  panel.AutoScroll=true;
+
+                  window.Controls.Add(panel);
+
+                  v151PreviewTitle=LabelFor(
+                      Path.GetFileNameWithoutExtension(path),
+                      13);
+
+                  v151PreviewTitle.ForeColor=
+                      Color.MediumSpringGreen;
+
+                  v151PreviewTitle.MaximumSize=
+                      new Size(385,0);
+
+                  panel.Controls.Add(
+                      v151PreviewTitle);
+
+                  var position=new TrackBar
+                  {
+                      Minimum=0,
+                      Maximum=1000,
+                      TickStyle=TickStyle.None,
+                      Width=380
+                  };
+
+                  panel.Controls.Add(position);
+
+                  var time=LabelFor("00:00 / 00:00");
+
+                  panel.Controls.Add(time);
+
+                  var buttons=new FlowLayoutPanel
+                  {
+                      Width=390,
+                      Height=42,
+                      WrapContents=false
+                  };
+
+                  panel.Controls.Add(buttons);
+
+                  Btn(buttons,"PLAY",()=>{
+                      v15PreOutput?.Play();
+                  },green,115);
+
+                  Btn(buttons,"PAUSA",()=>{
+                      v15PreOutput?.Pause();
+                  },blue,115);
+
+                  Btn(buttons,"STOP",()=>{
+                      V15StopPre();
+                      window.Close();
+                  },red,115);
+
+                  var volume=new TrackBar
+                  {
+                      Minimum=0,
+                      Maximum=100,
+
+                      Value=Math.Clamp(
+                          config.V15PreVolume,0,100),
+
+                      TickFrequency=10,
+
+                      Width=230
+                  };
+
+                  var volumeLabel=LabelFor(
+                      "Volumen privado: "+
+                      volume.Value+"%");
+
+                  panel.Controls.Add(volumeLabel);
+
+                  panel.Controls.Add(volume);
+
+                  bool dragging=false;
+
+                  position.MouseDown+=(_,_)=>{
+                      dragging=true;
+                  };
+
+                  void Seek()
+                  {
+                      if(v15PreReader==null)return;
+
+                      double seconds=
+                          v15PreReader.TotalTime.TotalSeconds*
+                          position.Value/1000.0;
+
+                      try
+                      {
+                          v15PreReader.CurrentTime=
+                              TimeSpan.FromSeconds(
+                                  seconds);
+                      }
+                      catch{}
+                  }
+
+                  position.MouseUp+=(_,_)=>{
+                      Seek();
+                      dragging=false;
+                  };
+
+                  position.KeyUp+=(_,_)=>{
+                      Seek();
+                  };
+
+                  volume.ValueChanged+=(_,_)=>{
+                      config.V15PreVolume=
+                          volume.Value;
+
+                      volumeLabel.Text=
+                          "Volumen privado: "+
+                          volume.Value+"%";
+
+                      if(v15PreReader!=null)
+                          v15PreReader.Volume=
+                              volume.Value/100f;
+                  };
+
+                  var timer=
+                      new System.Windows.Forms.Timer
+                      {
+                          Interval=250
+                      };
+
+                  timer.Tick+=(_,_)=>{
+                      if(v15PreReader==null)
+                      {
+                          time.Text="Preescucha detenida";
+                          return;
+                      }
+
+                      double duration=
+                          v15PreReader.TotalTime.TotalSeconds;
+
+                      double elapsed=
+                          v15PreReader.CurrentTime.TotalSeconds;
+
+                      if(!dragging&&duration>0)
+                      {
+                          position.Value=Math.Clamp(
+                              (int)(elapsed/duration*1000),
+                              0,1000);
+                      }
+
+                      time.Text=
+                          V15FormatTime(elapsed)+
+                          " / "+
+                          V15FormatTime(duration);
+                  };
+
+                  window.FormClosed+=(_,_)=>{
+                      timer.Stop();
+                      timer.Dispose();
+
+                      V15StopPre();
+
+                      v151PreviewForm=null;
+
+                      if(!closing)
+                          Save();
+                  };
+
+                  timer.Start();
+
+                  window.Show(this);
+              }
+
+              void V15StopPre()
+          """
+
+          rx(
+              r'void\s+V15StopPre\s*\(\s*\)',
+              methods
+          )
+
+          p.write_text(
+              s,encoding="utf-8"
+          )
+
+          p=Path("pc/DiciembreStudio.csproj")
+
+          s=p.read_text(encoding="utf-8-sig")
+
+          s=s.replace(
+              "<Version>1.5.0</Version>",
+              "<Version>1.5.1</Version>"
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          print("Studio PC 1.5.1 preparado")
+          '@ | Set-Content patch_pc151.py -Encoding UTF8
+
+          python patch_pc151.py
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Compilar Studio PC 1.5.1
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o "$PWD/publish"
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Crear instalador PC 1.5.1
+        shell: pwsh
+        run: |
+          & ./instalador151.ps1
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.5.1
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.5.1
+          path: publish/
+          if-no-files-found: error
 

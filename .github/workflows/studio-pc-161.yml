@@ -1,1 +1,1961 @@
+name: Diciembre Studio PRO PC 1.6.1
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-161.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar Studio PC 1.6.0
+        shell: pwsh
+        run: |
+          $ErrorActionPreference="Stop"
+
+          function Read-Part161($file,$start,$end) {
+            $lines=Get-Content $file -Encoding UTF8
+
+            $a=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $start
+              } | Select-Object -First 1
+
+            $b=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $end
+              } | Select-Object -First 1
+
+            if ($null -eq $a -or $null -eq $b) {
+              throw "Paso no encontrado: $start"
+            }
+
+            return (
+              $lines[($a+3)..($b-1)] |
+              ForEach-Object {
+                $_ -replace '^ {10}', ''
+              }
+            ) -join "`n"
+          }
+
+          $file=".github/workflows/studio-pc-160.yml"
+
+          $base=Read-Part161 $file `
+            "- name: Recuperar Studio PC 1.5.5" `
+            "- name: Instalar lector de etiquetas musicales"
+
+          & ([scriptblock]::Create($base))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          dotnet add pc/DiciembreStudio.csproj package `
+            TagLibSharp --version 2.3.0
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $update=Read-Part161 $file `
+            "- name: Generador musical inteligente" `
+            "- name: Compilar Studio PC 1.6.0"
+
+          & ([scriptblock]::Create($update))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          (Get-Content instalador160.ps1 -Raw).
+            Replace("1.6.0","1.6.1") |
+            Set-Content instalador161.ps1 -Encoding UTF8
+
+      - name: Seguridad y doble explorador musical
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import re
+
+          p=Path("pc/Program.cs")
+          s=p.read_text(encoding="utf-8-sig")
+
+          def rx(pattern,new):
+              global s
+
+              s,n=re.subn(
+                  pattern,lambda m:new,s,count=1
+              )
+
+              if n!=1:
+                  raise RuntimeError(
+                      "No encontrado: "+pattern
+                  )
+
+          rx(
+              r'DICIEMBRE STUDIO PRO PC 1\.6\.0',
+              "DICIEMBRE STUDIO PRO PC 1.6.1"
+          )
+
+          # RETIRAR ACTIVACIONES ANTIGUAS
+          # POR CLIC O DOBLE CLIC
+
+          event_pattern=(
+              r'\bmusicList\s*\.\s*'
+              r'(Click|DoubleClick|MouseClick|'
+              r'MouseDoubleClick|SelectedIndexChanged)'
+              r'\s*\+='
+          )
+
+          token_pattern=re.compile(
+              r'@"(?:[^"]|"")*"'
+              r'|"(?:\\.|[^"\\])*"'
+              r"|'(?:\\.|[^'\\])*'"
+              r'|//[^\n]*'
+              r'|/\*[\s\S]*?\*/'
+              r'|[(){}\[\];]'
+          )
+
+          replacements=[]
+
+          for match in re.finditer(event_pattern,s):
+              depth=0
+              end=None
+
+              for token in token_pattern.finditer(
+                  s,match.end()
+              ):
+                  value=token.group()
+
+                  if value in ("(","{","["):
+                      depth+=1
+
+                  elif value in (")","}","]"):
+                      depth-=1
+
+                  elif value==";" and depth==0:
+                      end=token.end()
+                      break
+
+              if end is None:
+                  raise RuntimeError(
+                      "Evento musical no reconocido"
+                  )
+
+              body=s[match.start():end]
+
+              kind=match.group(1)
+
+              playback=re.search(
+                  r'StartSong|PlaySelected|'
+                  r'PlaySong|PlayMusic|'
+                  r'V155MainAction|PerformClick',
+                  body,
+                  re.I
+              )
+
+              if kind!="SelectedIndexChanged" or playback:
+                  replacements.append(
+                      (match.start(),end)
+                  )
+
+                  print(
+                      "Evento sustituido:",kind
+                  )
+
+          for a,b in reversed(replacements):
+              s=s[:a]+s[b:]
+
+          # INSTALAR NUEVOS CONTROLES
+
+          rx(
+              r'\bV160Install\s*\(\s*\)\s*;',
+              """
+              V160Install();
+              V161Install();
+              """
+          )
+
+          # COMPATIBILIDAD CON AGREGAR DESDE CARPETAS
+
+          rx(
+              r'void\s+V154FromFolders\s*'
+              r'\(\s*\)\s*\{',
+              """
+              void V154FromFolders()
+              {
+                  if(V161FromActiveFolder())
+                      return;
+              """
+          )
+
+          methods=r"""
+
+              // DICIEMBRE STUDIO PRO 1.6.1
+              // SEGURIDAD DE OPERACION EN VIVO
+
+              bool v161Installed;
+
+              long v161LastDrag;
+
+              Point v161Down;
+
+              bool v161Moved;
+
+              V161Browser v161LastBrowser;
+
+              V161SeekFilter v161SeekFilter;
+
+              void V161Install()
+              {
+                  if(v161Installed)return;
+
+                  v161Installed=true;
+
+                  V161SafeSelection();
+
+                  V161BuildBrowsers();
+
+                  v161SeekFilter=
+                      new V161SeekFilter(this);
+
+                  Application.AddMessageFilter(
+                      v161SeekFilter);
+
+                  FormClosed+=(_,_)=>{
+                      if(v161SeekFilter!=null)
+                      {
+                          Application.RemoveMessageFilter(
+                              v161SeekFilter);
+
+                          v161SeekFilter.Dispose();
+                      }
+                  };
+              }
+
+              // UN CLIC SELECCIONA
+              // DOBLE CLIC INTENCIONAL REPRODUCE
+
+              void V161SafeSelection()
+              {
+                  musicList.MouseDown+=(_,e)=>{
+                      v161Down=e.Location;
+                      v161Moved=false;
+                  };
+
+                  musicList.MouseMove+=(_,e)=>{
+                      if(e.Button==MouseButtons.Left
+                          &&(
+                              Math.Abs(
+                                  e.X-v161Down.X)>5
+                              ||
+                              Math.Abs(
+                                  e.Y-v161Down.Y)>5
+                          ))
+                      {
+                          v161Moved=true;
+                      }
+                  };
+
+                  musicList.DragEnter+=(_,_)=>{
+                      v161LastDrag=
+                          Environment.TickCount64;
+                  };
+
+                  musicList.DragDrop+=(_,_)=>{
+                      v161LastDrag=
+                          Environment.TickCount64;
+                  };
+
+                  musicList.MouseDoubleClick+=(_,e)=>{
+                      if(e.Button!=MouseButtons.Left
+                          ||v161Moved)
+                          return;
+
+                      if(Environment.TickCount64
+                          -v161LastDrag<650)
+                          return;
+
+                      int index=musicList
+                          .IndexFromPoint(e.Location);
+
+                      Song target=V155MainAt(index);
+
+                      if(target==null
+                          ||V155Protected(target))
+                          return;
+
+                      string path=
+                          V155MainPath(target);
+
+                      if(!V154Valid(path)
+                          ||V154Command(path))
+                          return;
+
+                      V155MainAction(
+                          target,"REPRODUCIR");
+                  };
+              }
+
+              // ADELANTAR Y RETROCEDER
+              // SOLO LA PISTA ACTIVA
+
+              NAudio.Wave.WaveStream V161Reader(
+                  object track)
+              {
+                  if(track==null)return null;
+
+                  var flags=
+                      System.Reflection.BindingFlags
+                          .Instance|
+                      System.Reflection.BindingFlags
+                          .Public|
+                      System.Reflection.BindingFlags
+                          .NonPublic;
+
+                  try
+                  {
+                      var type=track.GetType();
+
+                      var field=type.GetField(
+                          "Reader",flags);
+
+                      if(field!=null)
+                          return field.GetValue(track)
+                              as NAudio.Wave.WaveStream;
+
+                      var prop=type.GetProperty(
+                          "Reader",flags);
+
+                      if(prop!=null)
+                          return prop.GetValue(track)
+                              as NAudio.Wave.WaveStream;
+                  }
+                  catch{}
+
+                  return null;
+              }
+
+              ProgressBar V161DeckProgress()
+              {
+                  var title=V154Controls(this)
+                      .OfType<Label>()
+                      .FirstOrDefault(x=>
+                          x.Visible&&
+                          x.Text.Trim().StartsWith(
+                              "DECK A",
+                              StringComparison
+                                  .OrdinalIgnoreCase));
+
+                  if(title==null)return null;
+
+                  Rectangle a=title.RectangleToScreen(
+                      title.ClientRectangle);
+
+                  var candidates=
+                      V154Controls(this)
+                          .OfType<ProgressBar>()
+                          .Where(x=>
+                              x.Visible&&x.Width>=100)
+                          .Select(x=>new
+                          {
+                              Control=x,
+
+                              Bounds=x.RectangleToScreen(
+                                  x.ClientRectangle)
+                          })
+                          .Where(x=>
+                              x.Bounds.Top>=a.Bottom-8
+                              &&x.Bounds.Top-a.Bottom<100
+                              &&x.Bounds.Left<a.Right
+                              &&x.Bounds.Right>a.Left
+                              &&Math.Abs(
+                                  x.Bounds.Left-a.Left)<70)
+                          .OrderBy(x=>
+                              Math.Abs(
+                                  x.Bounds.Top-a.Bottom))
+                          .ToList();
+
+                  return candidates.Count>0
+                      ?candidates[0].Control:null;
+              }
+
+              double V161SeekDuration(
+                  object target)
+              {
+                  lock(audio.Sync)
+                  {
+                      if(target==null
+                          ||!ReferenceEquals(
+                              current,target)
+                          ||current.Ended
+                          ||next!=null)
+                          return 0;
+
+                      var reader=
+                          V161Reader(target);
+
+                      if(reader==null
+                          ||!reader.CanSeek)
+                          return 0;
+
+                      return reader.TotalTime
+                          .TotalSeconds;
+                  }
+              }
+
+              bool V161Seek(
+                  object target,double ratio)
+              {
+                  try
+                  {
+                      lock(audio.Sync)
+                      {
+                          if(target==null
+                              ||!ReferenceEquals(
+                                  current,target)
+                              ||current.Ended
+                              ||next!=null)
+                              return false;
+
+                          var reader=
+                              V161Reader(target);
+
+                          if(reader==null
+                              ||!reader.CanSeek)
+                              return false;
+
+                          double duration=
+                              reader.TotalTime
+                                  .TotalSeconds;
+
+                          if(duration<=0)
+                              return false;
+
+                          double seconds=Math.Clamp(
+                              ratio*duration,
+                              0,
+                              Math.Max(0,duration-0.25));
+
+                          reader.CurrentTime=
+                              TimeSpan.FromSeconds(
+                                  seconds);
+
+                          return true;
+                      }
+                  }
+                  catch
+                  {
+                      return false;
+                  }
+              }
+
+              // CAPTURAR ARRASTRE DE LA BARRA
+              // APLICAR SOLAMENTE AL SOLTAR
+
+              sealed class V161SeekFilter:
+                  IMessageFilter,IDisposable
+              {
+                  readonly Studio owner;
+
+                  readonly ToolTip tip=new ToolTip();
+
+                  ProgressBar bar;
+
+                  object target;
+
+                  double duration;
+
+                  public V161SeekFilter(Studio studio)
+                  {
+                      owner=studio;
+                  }
+
+                  double Ratio()
+                  {
+                      if(bar==null)return 0;
+
+                      Point p=bar.PointToClient(
+                          Cursor.Position);
+
+                      return Math.Clamp(
+                          p.X/
+                          (double)Math.Max(1,bar.Width-1),
+                          0,1);
+                  }
+
+                  void Cancel()
+                  {
+                      if(bar!=null
+                          &&!bar.IsDisposed)
+                      {
+                          bar.Capture=false;
+                          tip.Hide(bar);
+                      }
+
+                      bar=null;
+                      target=null;
+                  }
+
+                  public bool PreFilterMessage(
+                      ref Message m)
+                  {
+                      if(owner.IsDisposed)
+                          return false;
+
+                      // BOTON IZQUIERDO PRESIONADO
+
+                      if(m.Msg==0x0201)
+                      {
+                          var control=
+                              Control.FromHandle(m.HWnd)
+                                  as ProgressBar;
+
+                          if(control==null)
+                              return false;
+
+                          if(!ReferenceEquals(
+                              control,
+                              owner.V161DeckProgress()))
+                              return false;
+
+                          Cancel();
+
+                          target=owner.current;
+
+                          duration=
+                              owner.V161SeekDuration(
+                                  target);
+
+                          if(duration<=0)
+                              return false;
+
+                          bar=control;
+
+                          bar.Capture=true;
+
+                          tip.Show(
+                              "Mover posicion",
+                              bar,5,-24,1000);
+
+                          return true;
+                      }
+
+                      if(bar==null)
+                          return false;
+
+                      // MOSTRAR TIEMPO AL ARRASTRAR
+
+                      if(m.Msg==0x0200)
+                      {
+                          if((Control.MouseButtons
+                              &MouseButtons.Left)==0)
+                          {
+                              Cancel();
+                              return false;
+                          }
+
+                          string time=
+                              TimeSpan.FromSeconds(
+                                  Ratio()*duration)
+                                  .ToString(@"hh\:mm\:ss");
+
+                          tip.Show(
+                              time,bar,5,-24,1000);
+
+                          return true;
+                      }
+
+                      // APLICAR AL SOLTAR
+
+                      if(m.Msg==0x0202)
+                      {
+                          double ratio=Ratio();
+
+                          object track=target;
+
+                          Cancel();
+
+                          owner.V161Seek(
+                              track,ratio);
+
+                          return true;
+                      }
+
+                      // CANCELAR SI SE PIERDE EL CONTROL
+
+                      if(m.Msg==0x001F
+                          ||m.Msg==0x0215)
+                      {
+                          Cancel();
+                      }
+
+                      return false;
+                  }
+
+                  public void Dispose()
+                  {
+                      Cancel();
+                      tip.Dispose();
+                  }
+              }
+
+              // DOS EXPLORADORES INDEPENDIENTES
+              // SIN INDEXACION MUSICAL
+
+              public sealed class V161FolderState
+              {
+                  public string Root
+                      {get;set;}="";
+
+                  public string Path
+                      {get;set;}="";
+
+                  public string Query
+                      {get;set;}="";
+              }
+
+              sealed class V161File
+              {
+                  public string Path="";
+
+                  public bool Folder;
+
+                  public int Score;
+
+                  public override string ToString()
+                  {
+                      string name=
+                          System.IO.Path.GetFileName(
+                              Path.TrimEnd('\\','/'));
+
+                      return Folder
+                          ?"📁 "+name
+                          :"♫ "+name;
+                  }
+              }
+
+              static bool V161IsMusic(string path)
+              {
+                  string ext=System.IO.Path
+                      .GetExtension(path)
+                      .ToLowerInvariant();
+
+                  return new[]{
+                      ".mp3",".wav",".ogg",".opus",
+                      ".flac",".m4a",".aac",".wma",
+                      ".aiff"
+                  }.Contains(ext);
+              }
+
+              // IGNORAR TILDES, MAYUSCULAS
+              // Y SIGNOS DE PUNTUACION
+
+              static string V161Normalize(
+                  string value)
+              {
+                  string text=(value??"")
+                      .Normalize(
+                          System.Text.NormalizationForm
+                              .FormD);
+
+                  var result=
+                      new System.Text.StringBuilder();
+
+                  foreach(char c in text)
+                  {
+                      if(System.Globalization
+                          .CharUnicodeInfo
+                          .GetUnicodeCategory(c)
+                          ==
+                          System.Globalization
+                          .UnicodeCategory.NonSpacingMark)
+                          continue;
+
+                      if(char.IsLetterOrDigit(c))
+                      {
+                          result.Append(
+                              char.ToLowerInvariant(c));
+                      }
+                      else
+                      {
+                          result.Append(' ');
+                      }
+                  }
+
+                  return string.Join(" ",
+                      result.ToString().Split(
+                          ' ',
+                          StringSplitOptions
+                              .RemoveEmptyEntries));
+              }
+
+              // DISTANCIA DE EDICION PARA
+              // ERRORES PEQUENOS DE ESCRITURA
+
+              static int V161Distance(
+                  string a,string b)
+              {
+                  int[] prev=
+                      new int[b.Length+1];
+
+                  int[] curr=
+                      new int[b.Length+1];
+
+                  for(int j=0;j<=b.Length;j++)
+                      prev[j]=j;
+
+                  for(int i=1;i<=a.Length;i++)
+                  {
+                      curr[0]=i;
+
+                      for(int j=1;j<=b.Length;j++)
+                      {
+                          int cost=
+                              a[i-1]==b[j-1]?0:1;
+
+                          curr[j]=Math.Min(
+                              Math.Min(
+                                  curr[j-1]+1,
+                                  prev[j]+1),
+                              prev[j-1]+cost);
+                      }
+
+                      var swap=prev;
+                      prev=curr;
+                      curr=swap;
+                  }
+
+                  return prev[b.Length];
+              }
+
+              // COINCIDENCIA EXACTA PRIMERO
+              // DESPUES PALABRAS Y APROXIMACIONES
+
+              static int V161Match(
+                  string filename,string query)
+              {
+                  string name=
+                      V161Normalize(filename);
+
+                  if(name.Contains(query))
+                      return 0;
+
+                  var words=name.Split(
+                      ' ',
+                      StringSplitOptions
+                          .RemoveEmptyEntries);
+
+                  var terms=query.Split(
+                      ' ',
+                      StringSplitOptions
+                          .RemoveEmptyEntries);
+
+                  int score=0;
+
+                  foreach(string term in terms)
+                  {
+                      if(name.Contains(term))
+                      {
+                          score+=2;
+                          continue;
+                      }
+
+                      int limit=
+                          term.Length>=7?2:
+                          term.Length>=4?1:0;
+
+                      if(limit==0)
+                          return -1;
+
+                      int best=999;
+
+                      foreach(string word in words)
+                      {
+                          if(Math.Abs(
+                              word.Length-term.Length)
+                              >limit)
+                              continue;
+
+                          best=Math.Min(
+                              best,
+                              V161Distance(
+                                  word,term));
+                      }
+
+                      if(best>limit)
+                          return -1;
+
+                      score+=10+best;
+                  }
+
+                  return score;
+              }
+
+              // LECTURA DIRECTA DE CARPETAS
+              // SIN CACHE NI BASE DE DATOS
+
+              static List<V161File> V161ReadFiles(
+                  string path,
+                  string query,
+                  System.Threading.CancellationToken token)
+              {
+                  var results=
+                      new List<V161File>();
+
+                  if(!Directory.Exists(path))
+                      return results;
+
+                  bool search=
+                      !string.IsNullOrWhiteSpace(query);
+
+                  string normalized=
+                      V161Normalize(query);
+
+                  if(search&&normalized.Length==0)
+                      return results;
+
+                  var options=new EnumerationOptions
+                  {
+                      RecurseSubdirectories=search,
+
+                      IgnoreInaccessible=true,
+
+                      AttributesToSkip=
+                          FileAttributes.ReparsePoint
+                  };
+
+                  if(!search)
+                  {
+                      foreach(string folder in
+                          Directory.EnumerateDirectories(
+                              path,"*",options))
+                      {
+                          token.ThrowIfCancellationRequested();
+
+                          results.Add(new V161File
+                          {
+                              Path=folder,
+                              Folder=true
+                          });
+                      }
+                  }
+
+                  foreach(string file in
+                      Directory.EnumerateFiles(
+                          path,"*",options))
+                  {
+                      token.ThrowIfCancellationRequested();
+
+                      if(!V161IsMusic(file))
+                          continue;
+
+                      int score=search
+                          ?V161Match(
+                              System.IO.Path
+                                  .GetFileNameWithoutExtension(
+                                      file),
+                              normalized)
+                          :0;
+
+                      if(score<0)
+                          continue;
+
+                      results.Add(new V161File
+                      {
+                          Path=file,
+                          Folder=false,
+                          Score=score
+                      });
+                  }
+
+                  return results
+                      .OrderByDescending(x=>x.Folder)
+                      .ThenBy(x=>x.Score)
+                      .ThenBy(x=>
+                          System.IO.Path.GetFileName(
+                              x.Path),
+                          StringComparer
+                              .OrdinalIgnoreCase)
+                      .ToList();
+              }
+
+              // AGREGAR A PRINCIPAL
+              // SIN REINICIAR LA MUSICA
+
+              void V161AddMain(
+                  IEnumerable<string> files,
+                  bool asNext=false)
+              {
+                  var paths=files
+                      .Where(x=>
+                          File.Exists(x)&&
+                          V161IsMusic(x))
+                      .ToList();
+
+                  if(paths.Count==0)
+                      return;
+
+                  if(asNext)
+                  {
+                      if(paths.Count!=1)
+                      {
+                          MessageBox.Show(this,
+                              "Selecciona una sola cancion.",
+                              "Siguiente pista");
+                          return;
+                      }
+
+                      if(next!=null)
+                      {
+                          MessageBox.Show(this,
+                              "Espera que termine la mezcla.",
+                              "Siguiente pista");
+                          return;
+                      }
+                  }
+
+                  Song added=null;
+
+                  lock(audio.Sync)
+                  {
+                      foreach(string path in paths)
+                      {
+                          added=new Song(path);
+
+                          songs.Add(added);
+                      }
+                  }
+
+                  RefreshLists();
+
+                  Save();
+
+                  if(asNext&&added!=null)
+                  {
+                      V155MainAction(
+                          added,"PONER SIGUIENTE");
+                  }
+              }
+
+              bool V161FromActiveFolder()
+              {
+                  if(v161LastBrowser==null)
+                      return false;
+
+                  var paths=
+                      v161LastBrowser.SelectedFiles();
+
+                  if(paths.Count==0)
+                  {
+                      MessageBox.Show(this,
+                          "Selecciona canciones en "+
+                          "Carpetas 1 o Carpetas 2.",
+                          "Lista auxiliar");
+
+                      return true;
+                  }
+
+                  V154AddFiles(paths);
+
+                  return true;
+              }
+
+              // CREAR DOS PESTANAS DE MUSICA
+
+              void V161BuildBrowsers()
+              {
+                  var tabs=V154Controls(this)
+                      .OfType<TabControl>()
+                      .FirstOrDefault(t=>
+                          t.TabPages.Cast<TabPage>()
+                              .Any(p=>
+                                  p.Text.Trim()=="Carpetas"));
+
+                  if(tabs==null)
+                  {
+                      MessageBox.Show(this,
+                          "No se encontro la pestaña Carpetas.",
+                          "Studio 1.6.1");
+
+                      return;
+                  }
+
+                  var original=tabs.TabPages
+                      .Cast<TabPage>()
+                      .First(p=>
+                          p.Text.Trim()=="Carpetas");
+
+                  int index=tabs.TabPages
+                      .IndexOf(original);
+
+                  // CONSERVAR EL EXPLORADOR ANTERIOR
+                  // COMO RESPALDO INTERNO
+
+                  foreach(Control control in
+                      original.Controls)
+                  {
+                      control.Visible=false;
+                  }
+
+                  original.Text="Carpetas 1";
+
+                  var second=new TabPage("Carpetas 2")
+                  {
+                      BackColor=
+                          Color.FromArgb(17,29,43)
+                  };
+
+                  tabs.TabPages.Insert(
+                      index+1,second);
+
+                  var firstBrowser=
+                      new V161Browser(
+                          this,original,1);
+
+                  var secondBrowser=
+                      new V161Browser(
+                          this,second,2);
+
+                  v161LastBrowser=firstBrowser;
+
+                  tabs.SelectedIndexChanged+=(_,_)=>{
+                      if(tabs.SelectedTab==original)
+                          v161LastBrowser=firstBrowser;
+
+                      if(tabs.SelectedTab==second)
+                          v161LastBrowser=secondBrowser;
+                  };
+
+                  FormClosed+=(_,_)=>{
+                      firstBrowser.Cancel();
+                      secondBrowser.Cancel();
+                  };
+              }
+
+              // EXPLORADOR MUSICAL
+
+              sealed class V161Browser
+              {
+                  readonly Studio owner;
+
+                  readonly TabPage page;
+
+                  readonly int number;
+
+                  readonly ListBox list;
+
+                  readonly TextBox search;
+
+                  readonly Label status;
+
+                  readonly Stack<string> history=new();
+
+                  readonly V161FolderState state;
+
+                  System.Threading
+                      .CancellationTokenSource job;
+
+                  Point dragStart;
+
+                  bool dragAllowed;
+
+                  bool searching;
+
+                  public V161Browser(
+                      Studio studio,
+                      TabPage parent,
+                      int id)
+                  {
+                      owner=studio;
+                      page=parent;
+                      number=id;
+
+                      state=Load();
+
+                      var layout=
+                          new TableLayoutPanel
+                          {
+                              Dock=DockStyle.Fill,
+                              ColumnCount=1,
+                              RowCount=5,
+                              Padding=new Padding(3)
+                          };
+
+                      layout.RowStyles.Add(
+                          new RowStyle(
+                              SizeType.Absolute,30));
+
+                      layout.RowStyles.Add(
+                          new RowStyle(
+                              SizeType.Absolute,30));
+
+                      layout.RowStyles.Add(
+                          new RowStyle(
+                              SizeType.Absolute,27));
+
+                      layout.RowStyles.Add(
+                          new RowStyle(
+                              SizeType.Percent,100));
+
+                      layout.RowStyles.Add(
+                          new RowStyle(
+                              SizeType.Absolute,32));
+
+                      // BARRA COMPACTA
+
+                      var navigation=new ToolStrip
+                      {
+                          Dock=DockStyle.Fill,
+
+                          GripStyle=
+                              ToolStripGripStyle.Hidden,
+
+                          BackColor=
+                              Color.FromArgb(25,42,62),
+
+                          ForeColor=Color.White,
+
+                          CanOverflow=true
+                      };
+
+                      void Nav(
+                          string title,Action action)
+                      {
+                          var button=
+                              new ToolStripButton(title);
+
+                          button.ForeColor=
+                              Color.White;
+
+                          button.Click+=(_,_)=>{
+                              owner.v161LastBrowser=this;
+
+                              action();
+                          };
+
+                          navigation.Items.Add(button);
+                      }
+
+                      Nav("Atras",Back);
+
+                      Nav("Raiz",()=>{
+                          Go(state.Root);
+                      });
+
+                      Nav("Subir",Up);
+
+                      Nav("Elegir carpeta",ChooseRoot);
+
+                      Nav("Recargar",()=>{
+                          Refresh(searching);
+                      });
+
+                      layout.Controls.Add(
+                          navigation,0,0);
+
+                      // BUSCADOR
+
+                      var searchRow=
+                          new TableLayoutPanel
+                          {
+                              Dock=DockStyle.Fill,
+                              ColumnCount=3,
+                              RowCount=1,
+                              Margin=new Padding(0)
+                          };
+
+                      searchRow.ColumnStyles.Add(
+                          new ColumnStyle(
+                              SizeType.Percent,100));
+
+                      searchRow.ColumnStyles.Add(
+                          new ColumnStyle(
+                              SizeType.Absolute,78));
+
+                      searchRow.ColumnStyles.Add(
+                          new ColumnStyle(
+                              SizeType.Absolute,30));
+
+                      search=new TextBox
+                      {
+                          Dock=DockStyle.Fill,
+
+                          PlaceholderText=
+                              "Artista o cancion...",
+
+                          Text=state.Query??""
+                      };
+
+                      searchRow.Controls.Add(
+                          search,0,0);
+
+                      var find=new Button
+                      {
+                          Text="BUSCAR",
+
+                          Dock=DockStyle.Fill,
+
+                          BackColor=
+                              Color.FromArgb(25,110,90),
+
+                          ForeColor=Color.White,
+
+                          FlatStyle=FlatStyle.Flat,
+
+                          Margin=new Padding(1)
+                      };
+
+                      find.Click+=(_,_)=>{
+                          Refresh(true);
+                      };
+
+                      searchRow.Controls.Add(
+                          find,1,0);
+
+                      var clear=new Button
+                      {
+                          Text="X",
+
+                          Dock=DockStyle.Fill,
+
+                          Margin=new Padding(1)
+                      };
+
+                      clear.Click+=(_,_)=>{
+                          search.Clear();
+
+                          Refresh(false);
+                      };
+
+                      searchRow.Controls.Add(
+                          clear,2,0);
+
+                      search.KeyDown+=(_,e)=>{
+                          if(e.KeyCode==Keys.Enter)
+                          {
+                              Refresh(true);
+
+                              e.Handled=true;
+
+                              e.SuppressKeyPress=true;
+                          }
+
+                          if(e.KeyCode==Keys.Escape)
+                          {
+                              search.Clear();
+
+                              Refresh(false);
+
+                              e.Handled=true;
+                          }
+                      };
+
+                      layout.Controls.Add(
+                          searchRow,0,1);
+
+                      status=new Label
+                      {
+                          Dock=DockStyle.Fill,
+
+                          ForeColor=
+                              Color.LightSkyBlue,
+
+                          AutoEllipsis=true,
+
+                          TextAlign=
+                              ContentAlignment.MiddleLeft
+                      };
+
+                      layout.Controls.Add(
+                          status,0,2);
+
+                      list=new ListBox
+                      {
+                          Dock=DockStyle.Fill,
+
+                          IntegralHeight=false,
+
+                          SelectionMode=
+                              SelectionMode.MultiExtended,
+
+                          HorizontalScrollbar=true,
+
+                          BackColor=
+                              Color.FromArgb(24,40,60),
+
+                          ForeColor=Color.White,
+
+                          Font=new Font(
+                              "Segoe UI",10)
+                      };
+
+                      layout.Controls.Add(
+                          list,0,3);
+
+                      // ACCESOS RAPIDOS
+
+                      var footer=new ToolStrip
+                      {
+                          Dock=DockStyle.Fill,
+
+                          GripStyle=
+                              ToolStripGripStyle.Hidden,
+
+                          BackColor=
+                              Color.FromArgb(25,42,62),
+
+                          ForeColor=Color.White
+                      };
+
+                      var main=
+                          new ToolStripButton(
+                              "+ Principal");
+
+                      main.ForeColor=Color.LightGreen;
+
+                      main.Click+=(_,_)=>{
+                          owner.V161AddMain(
+                              SelectedFiles());
+                      };
+
+                      footer.Items.Add(main);
+
+                      var aux=
+                          new ToolStripButton(
+                              "+ Auxiliar");
+
+                      aux.ForeColor=
+                          Color.LightSkyBlue;
+
+                      aux.Click+=(_,_)=>{
+                          owner.V154AddFiles(
+                              SelectedFiles());
+                      };
+
+                      footer.Items.Add(aux);
+
+                      var all=
+                          new ToolStripButton(
+                              "Agregar carpeta");
+
+                      all.ForeColor=Color.White;
+
+                      all.Click+=(_,_)=>{
+                          AddFolder();
+                      };
+
+                      footer.Items.Add(all);
+
+                      layout.Controls.Add(
+                          footer,0,4);
+
+                      page.Controls.Add(layout);
+
+                      layout.BringToFront();
+
+                      // MENU CONTEXTUAL
+
+                      var context=
+                          new ContextMenuStrip();
+
+                      context.Items.Add(
+                          "Agregar a principal",
+                          null,(_,_)=>{
+                              owner.V161AddMain(
+                                  SelectedFiles());
+                          });
+
+                      context.Items.Add(
+                          "Poner como siguiente",
+                          null,(_,_)=>{
+                              owner.V161AddMain(
+                                  SelectedFiles(),
+                                  true);
+                          });
+
+                      context.Items.Add(
+                          "Agregar a auxiliar",
+                          null,(_,_)=>{
+                              owner.V154AddFiles(
+                                  SelectedFiles());
+                          });
+
+                      context.Items.Add(
+                          new ToolStripSeparator());
+
+                      context.Items.Add(
+                          "Preescuchar cancion",
+                          null,(_,_)=>{
+                              var path=SelectedFiles()
+                                  .FirstOrDefault();
+
+                              if(path!=null)
+                                  owner.V155Preview(path);
+                          });
+
+                      context.Items.Add(
+                          "Detener preescucha",
+                          null,(_,_)=>{
+                              owner.V15StopPre();
+                          });
+
+                      context.Items.Add(
+                          "Copiar cancion",
+                          null,(_,_)=>{
+                              Copy();
+                          });
+
+                      context.Items.Add(
+                          "Abrir ubicacion del archivo",
+                          null,(_,_)=>{
+                              var path=SelectedFiles()
+                                  .FirstOrDefault();
+
+                              if(path==null)return;
+
+                              try
+                              {
+                                  System.Diagnostics
+                                      .Process.Start(
+                                          "explorer.exe",
+                                          "/select,\""+
+                                          path+"\"");
+                              }
+                              catch{}
+                          });
+
+                      list.ContextMenuStrip=context;
+
+                      list.Enter+=(_,_)=>{
+                          owner.v161LastBrowser=this;
+                      };
+
+                      list.MouseDown+=(_,e)=>{
+                          owner.v161LastBrowser=this;
+
+                          dragStart=e.Location;
+
+                          dragAllowed=
+                              e.Button==MouseButtons.Left;
+
+                          if(e.Button==MouseButtons.Right)
+                          {
+                              int i=list.IndexFromPoint(
+                                  e.Location);
+
+                              if(i<0)
+                                  list.ClearSelected();
+
+                              else if(!list.GetSelected(i))
+                              {
+                                  list.ClearSelected();
+
+                                  list.SetSelected(i,true);
+                              }
+                          }
+                      };
+
+                      // ARRASTRAR ARCHIVOS
+                      // A PRINCIPAL O AUXILIAR
+
+                      list.MouseMove+=(_,e)=>{
+                          if(!dragAllowed
+                              ||e.Button!=MouseButtons.Left)
+                              return;
+
+                          if(Math.Abs(
+                              e.X-dragStart.X)<8
+                              &&Math.Abs(
+                                  e.Y-dragStart.Y)<8)
+                              return;
+
+                          dragAllowed=false;
+
+                          var files=SelectedFiles();
+
+                          if(files.Count==0)
+                              return;
+
+                          var data=new DataObject();
+
+                          data.SetData(
+                              DataFormats.FileDrop,
+                              files.ToArray());
+
+                          list.DoDragDrop(
+                              data,
+                              DragDropEffects.Copy);
+                      };
+
+                      list.MouseUp+=(_,_)=>{
+                          dragAllowed=false;
+                      };
+
+                      // ABRIR CARPETAS CON DOBLE CLIC
+
+                      list.MouseDoubleClick+=(_,e)=>{
+                          if(e.Button!=MouseButtons.Left)
+                              return;
+
+                          int i=list.IndexFromPoint(
+                              e.Location);
+
+                          if(i<0)return;
+
+                          var item=
+                              list.Items[i] as V161File;
+
+                          if(item==null)return;
+
+                          if(item.Folder)
+                              Go(item.Path);
+
+                          else
+                              owner.V161AddMain(
+                                  new[]{item.Path});
+                      };
+
+                      list.KeyDown+=(_,e)=>{
+                          if(e.Control&&e.KeyCode==Keys.C)
+                          {
+                              Copy();
+
+                              e.Handled=true;
+                              e.SuppressKeyPress=true;
+                          }
+                      };
+
+                      Refresh(false);
+                  }
+
+                  string StateFile()
+                  {
+                      return System.IO.Path.Combine(
+                          Environment.GetFolderPath(
+                              Environment.SpecialFolder
+                                  .LocalApplicationData),
+                          "DiciembreStudio",
+                          "carpetas-"+number+".json");
+                  }
+
+                  V161FolderState Load()
+                  {
+                      try
+                      {
+                          string file=StateFile();
+
+                          if(File.Exists(file))
+                          {
+                              var loaded=
+                                  System.Text.Json
+                                      .JsonSerializer
+                                      .Deserialize<
+                                          V161FolderState>(
+                                          File.ReadAllText(
+                                              file));
+
+                              if(loaded!=null
+                                  &&Directory.Exists(
+                                      loaded.Root))
+                              {
+                                  if(!Directory.Exists(
+                                      loaded.Path))
+                                  {
+                                      loaded.Path=
+                                          loaded.Root;
+                                  }
+
+                                  return loaded;
+                              }
+                          }
+                      }
+                      catch{}
+
+                      string root=
+                          owner.folderRoot??"";
+
+                      return new V161FolderState
+                      {
+                          Root=root,
+                          Path=root
+                      };
+                  }
+
+                  void SaveState()
+                  {
+                      try
+                      {
+                          state.Query=search.Text;
+
+                          string file=StateFile();
+
+                          Directory.CreateDirectory(
+                              System.IO.Path
+                                  .GetDirectoryName(file));
+
+                          owner.V160WriteJson(
+                              file,state);
+                      }
+                      catch{}
+                  }
+
+                  public void Cancel()
+                  {
+                      job?.Cancel();
+                  }
+
+                  public List<string> SelectedFiles()
+                  {
+                      return list.SelectedItems
+                          .Cast<V161File>()
+                          .Where(x=>!x.Folder)
+                          .Select(x=>x.Path)
+                          .ToList();
+                  }
+
+                  void Copy()
+                  {
+                      var paths=SelectedFiles();
+
+                      if(paths.Count==0)
+                          return;
+
+                      try
+                      {
+                          var files=
+                              new System.Collections
+                                  .Specialized
+                                  .StringCollection();
+
+                          files.AddRange(
+                              paths.ToArray());
+
+                          Clipboard.SetFileDropList(
+                              files);
+                      }
+                      catch{}
+                  }
+
+                  void ChooseRoot()
+                  {
+                      using var dialog=
+                          new FolderBrowserDialog
+                          {
+                              Description=
+                                  "Carpeta musical "+number
+                          };
+
+                      if(Directory.Exists(state.Root))
+                          dialog.SelectedPath=state.Root;
+
+                      if(dialog.ShowDialog(owner)
+                          !=DialogResult.OK)
+                          return;
+
+                      state.Root=dialog.SelectedPath;
+                      state.Path=state.Root;
+
+                      history.Clear();
+
+                      search.Clear();
+
+                      Refresh(false);
+                  }
+
+                  void Go(string path)
+                  {
+                      if(!Directory.Exists(path))
+                          return;
+
+                      if(!string.Equals(
+                          state.Path,path,
+                          StringComparison.OrdinalIgnoreCase))
+                      {
+                          if(Directory.Exists(state.Path))
+                              history.Push(state.Path);
+                      }
+
+                      state.Path=path;
+
+                      Refresh(false);
+                  }
+
+                  void Back()
+                  {
+                      if(searching)
+                      {
+                          Refresh(false);
+                          return;
+                      }
+
+                      if(history.Count>0)
+                      {
+                          state.Path=history.Pop();
+
+                          Refresh(false);
+                      }
+                  }
+
+                  void Up()
+                  {
+                      if(searching)
+                      {
+                          Refresh(false);
+                          return;
+                      }
+
+                      if(string.Equals(
+                          state.Root,state.Path,
+                          StringComparison.OrdinalIgnoreCase))
+                          return;
+
+                      try
+                      {
+                          var parent=Directory
+                              .GetParent(state.Path);
+
+                          if(parent!=null)
+                              Go(parent.FullName);
+                      }
+                      catch{}
+                  }
+
+                  async void Refresh(bool find)
+                  {
+                      Cancel();
+
+                      searching=find&&
+                          !string.IsNullOrWhiteSpace(
+                              search.Text);
+
+                      var local=
+                          new System.Threading
+                              .CancellationTokenSource();
+
+                      job=local;
+
+                      string query=searching
+                          ?search.Text.Trim():"";
+
+                      string path=searching
+                          ?state.Root:state.Path;
+
+                      if(!Directory.Exists(path))
+                      {
+                          status.Text=
+                              "Selecciona una carpeta musical.";
+
+                          list.Items.Clear();
+
+                          job=null;
+
+                          local.Dispose();
+
+                          return;
+                      }
+
+                      SaveState();
+
+                      status.Text=searching
+                          ?"Buscando canciones..."
+                          :"Abriendo carpeta...";
+
+                      list.Items.Clear();
+
+                      try
+                      {
+                          var results=await Task.Run(
+                              ()=>V161ReadFiles(
+                                  path,query,local.Token));
+
+                          if(page.IsDisposed
+                              ||local.IsCancellationRequested
+                              ||!ReferenceEquals(job,local))
+                              return;
+
+                          int total=results.Count;
+
+                          // EVITAR SOBRECARGAR LA INTERFAZ
+
+                          var shown=searching
+                              ?results.Take(2000).ToArray()
+                              :results.ToArray();
+
+                          list.BeginUpdate();
+
+                          try
+                          {
+                              list.Items.Clear();
+
+                              list.Items.AddRange(shown);
+                          }
+                          finally
+                          {
+                              list.EndUpdate();
+                          }
+
+                          status.Text=searching
+                              ?total+" resultados: "+query
+                                  +(total>shown.Length
+                                      ?" | Mostrando 2000"
+                                      :"")
+                              :path;
+                      }
+                      catch(OperationCanceledException){}
+                      catch(Exception ex)
+                      {
+                          if(!page.IsDisposed
+                              &&ReferenceEquals(job,local))
+                          {
+                              status.Text=
+                                  "Error: "+ex.Message;
+                          }
+                      }
+                      finally
+                      {
+                          if(ReferenceEquals(job,local))
+                              job=null;
+
+                          local.Dispose();
+                      }
+                  }
+
+                  async void AddFolder()
+                  {
+                      string path=state.Path;
+
+                      if(list.SelectedItem is V161File f
+                          &&f.Folder)
+                          path=f.Path;
+
+                      if(!Directory.Exists(path))
+                          return;
+
+                      if(MessageBox.Show(owner,
+                          "Agregar todos los archivos "+
+                          "musicales de esta carpeta "+
+                          "a Principal?",
+                          "Agregar carpeta",
+                          MessageBoxButtons.YesNo)
+                          !=DialogResult.Yes)
+                          return;
+
+                      try
+                      {
+                          var paths=await Task.Run(()=>{
+                              var options=
+                                  new EnumerationOptions
+                                  {
+                                      RecurseSubdirectories=true,
+                                      IgnoreInaccessible=true,
+                                      AttributesToSkip=
+                                          FileAttributes
+                                              .ReparsePoint
+                                  };
+
+                              return Directory
+                                  .EnumerateFiles(
+                                      path,"*",options)
+                                  .Where(V161IsMusic)
+                                  .ToArray();
+                          });
+
+                          if(!owner.IsDisposed)
+                              owner.V161AddMain(paths);
+                      }
+                      catch(Exception ex)
+                      {
+                          if(!owner.IsDisposed)
+                              MessageBox.Show(
+                                  owner,ex.Message);
+                      }
+                  }
+              }
+
+          """
+
+          pattern=r'void\s+V160Install\s*\('
+
+          match=re.search(pattern,s)
+
+          if not match:
+              raise RuntimeError(
+                  "No se encontro Studio 1.6.0"
+              )
+
+          s=s[:match.start()]+methods+s[match.start():]
+
+          p.write_text(s,encoding="utf-8")
+
+          p=Path("pc/DiciembreStudio.csproj")
+
+          s=p.read_text(encoding="utf-8-sig")
+
+          s=s.replace(
+              "<Version>1.6.0</Version>",
+              "<Version>1.6.1</Version>"
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          print("Studio 1.6.1 preparado")
+          '@ | Set-Content patch_pc161.py -Encoding UTF8
+
+          python patch_pc161.py
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Compilar Studio PC 1.6.1
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o "$PWD/publish"
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Crear instalador PC 1.6.1
+        shell: pwsh
+        run: |
+          & ./instalador161.ps1
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.6.1
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.6.1
+          path: publish/
+          if-no-files-found: error
 

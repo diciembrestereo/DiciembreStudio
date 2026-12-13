@@ -1,1 +1,2017 @@
+name: Diciembre Studio PRO PC 1.5
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-15.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar Studio PC 1.4.2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference="Stop"
+
+          function Read-Part15($file,$start,$end) {
+            $lines=Get-Content $file -Encoding UTF8
+
+            $a=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $start
+              } | Select-Object -First 1
+
+            $b=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $end
+              } | Select-Object -First 1
+
+            if ($null -eq $a -or $null -eq $b) {
+              throw "Paso no encontrado: $start"
+            }
+
+            return (
+              $lines[($a+3)..($b-1)] |
+              ForEach-Object {
+                $_ -replace '^ {10}', ''
+              }
+            ) -join "`n"
+          }
+
+          $file=".github/workflows/studio-pc-142.yml"
+
+          $base=Read-Part15 $file `
+            "- name: Recuperar Studio PC 1.4.1" `
+            "- name: Radio Edition y automatizacion"
+
+          & ([scriptblock]::Create($base))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $update=Read-Part15 $file `
+            "- name: Radio Edition y automatizacion" `
+            "- name: Compilar Studio PC 1.4.2"
+
+          & ([scriptblock]::Create($update))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $installer=Get-Content `
+            instalador142.ps1 -Raw
+
+          $installer.Replace("1.4.2","1.5.0") |
+            Set-Content instalador150.ps1 -Encoding UTF8
+
+      - name: Cabina profesional y Auto DJ
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import re
+
+          p=Path("pc/Program.cs")
+          s=p.read_text(encoding="utf-8-sig")
+
+          def rx(pattern,new):
+              global s
+
+              s,n=re.subn(
+                  pattern,lambda m:new,
+                  s,count=1
+              )
+
+              if n!=1:
+                  raise RuntimeError(
+                      "No encontrado: "+pattern
+                  )
+
+          def patch(old,new):
+              global s
+
+              if old in s:
+                  s=s.replace(old,new,1)
+                  return
+
+              pattern=r'\s+'.join(
+                  re.escape(part)
+                  for part in re.split(
+                      r'\s+',old.strip())
+              )
+
+              rx(pattern,new)
+
+          # VERSION
+
+          patch(
+              "DICIEMBRE STUDIO PRO PC 1.4.2",
+              "DICIEMBRE STUDIO PRO PC 1.5"
+          )
+
+          # CONFIGURACION
+
+          rx(
+              r'public\s+int\s+AirGain\b',
+              """
+              public int V15PadVolume {get;set;}=100;
+
+              public int V15SeparatorVolume
+                  {get;set;}=100;
+
+              public int V15PreVolume {get;set;}=60;
+
+              public string V15PreDevice
+                  {get;set;}="";
+
+              public bool V15AutoDj {get;set;}=false;
+
+              public string V15Genre
+                  {get;set;}="Parrandera";
+
+              public Dictionary<string,string>
+                  V15Folders {get;set;}=new();
+
+              public int AirGain"""
+          )
+
+          # VARIABLES
+
+          patch(
+              "bool durationBusy=false;",
+              """
+              bool durationBusy=false;
+
+              Label v15TimeA;
+              Label v15TimeB;
+              Label v15DjStatus;
+              Label v15PreStatus;
+
+              V15Meter v15Meter;
+
+              float v15PeakL;
+              float v15PeakR;
+
+              long v15LastMeter;
+              long v15LastDj;
+
+              Form v15Floating;
+
+              bool v15FullScreen;
+
+              FormBorderStyle v15OldBorder;
+              FormWindowState v15OldState;
+
+              Rectangle v15OldBounds;
+
+              ComboBox v15PreDevices;
+
+              WasapiOut v15PreOutput;
+
+              AudioFileReader v15PreReader;
+
+              MMDevice v15PreEndpoint;
+
+              bool v15PreConfirmed;
+
+              List<string> v15DjFiles=new();
+
+              int v15ScanVersion;
+
+              readonly HashSet<Song>
+                  v15AutomaticSongs=new();
+
+              readonly Dictionary<Track,float>
+                  v15PadTracks=new();
+
+              const string V15StopCommand=
+                  "DICIEMBRE_CMD_STOP";
+
+              const string V15EndCommand=
+                  "DICIEMBRE_CMD_FIN_STREAM";
+              """
+          )
+
+          # NUEVA PESTANA
+
+          patch(
+              "BuildAutomation142(automation142);",
+              """
+              BuildAutomation142(automation142);
+
+              var pro15=new TabPage("Control PRO");
+
+              tabs.TabPages.Insert(
+                  Math.Max(0,tabs.TabPages.Count-1),
+                  pro15);
+
+              V15BuildControls(pro15);
+
+              V15AutomationColumns(automation142);
+
+              Shown+=(_,_)=>{
+                  KeyPreview=true;
+
+                  audio.MixReady+=V15MeterTap;
+
+                  _=V15ScanDj();
+              };
+
+              KeyDown+=(_,e)=>{
+                  if(e.KeyCode==Keys.F11)
+                  {
+                      V15FullScreenToggle();
+                      e.Handled=true;
+                  }
+
+                  if(e.KeyCode==Keys.Escape&&
+                      v15FullScreen)
+                  {
+                      V15FullScreenToggle();
+                      e.Handled=true;
+                  }
+              };
+
+              FormClosing+=(_,_)=>{
+                  audio.MixReady-=V15MeterTap;
+
+                  V15StopPre();
+
+                  if(v15Floating!=null)
+                      v15Floating.Close();
+              };
+              """
+          )
+
+          # MEDIDOR ESTEREO EN EL PIE
+
+          patch(
+              "footer142.Controls.Add(adStatus,0,0);",
+              """
+              footer142.ColumnCount=3;
+
+              footer142.ColumnStyles.Clear();
+
+              footer142.ColumnStyles.Add(
+                  new ColumnStyle(
+                      SizeType.Percent,40));
+
+              footer142.ColumnStyles.Add(
+                  new ColumnStyle(
+                      SizeType.Percent,60));
+
+              footer142.ColumnStyles.Add(
+                  new ColumnStyle(
+                      SizeType.Absolute,125));
+
+              v15Meter=new V15Meter
+              {
+                  Dock=DockStyle.Fill,
+                  Margin=new Padding(2)
+              };
+
+              footer142.Controls.Add(
+                  v15Meter,2,0);
+
+              footer142.Controls.Add(adStatus,0,0);
+              """
+          )
+
+          # CONTADOR DE DECK B
+
+          patch(
+              "deckBHeader.Controls.Add(clockPanel,1,0);",
+              """
+              deckBHeader.ColumnCount=3;
+
+              deckBHeader.ColumnStyles.Clear();
+
+              deckBHeader.ColumnStyles.Add(
+                  new ColumnStyle(
+                      SizeType.Percent,100));
+
+              deckBHeader.ColumnStyles.Add(
+                  new ColumnStyle(
+                      SizeType.Absolute,90));
+
+              deckBHeader.ColumnStyles.Add(
+                  new ColumnStyle(
+                      SizeType.Absolute,145));
+
+              v15TimeB=V15TimeLabel(
+                  Color.LightSkyBlue);
+
+              deckBHeader.Controls.Add(
+                  v15TimeB,1,0);
+
+              deckBHeader.Controls.Add(
+                  clockPanel,2,0);
+              """
+          )
+
+          # CONTADOR DE DECK A
+
+          match=re.search(
+              r'(\w+)\.Controls\.Add\('
+              r'\s*deckA\s*,\s*0\s*,\s*0\s*\);',
+              s
+          )
+
+          if match:
+              panel=match.group(1)
+
+              code="""
+                  var header15A=new TableLayoutPanel
+                  {
+                      Dock=DockStyle.Fill,
+                      ColumnCount=2,
+                      RowCount=1,
+                      Margin=new Padding(0)
+                  };
+
+                  header15A.ColumnStyles.Add(
+                      new ColumnStyle(
+                          SizeType.Percent,100));
+
+                  header15A.ColumnStyles.Add(
+                      new ColumnStyle(
+                          SizeType.Absolute,100));
+
+                  v15TimeA=V15TimeLabel(
+                      Color.MediumSpringGreen);
+
+                  header15A.Controls.Add(
+                      deckA,0,0);
+
+                  header15A.Controls.Add(
+                      v15TimeA,1,0);
+
+                  PANEL_A.Controls.Add(
+                      header15A,0,0);
+              """
+
+              code=code.replace("PANEL_A",panel)
+
+              s=s[:match.start()]+code+s[match.end():]
+
+          else:
+              print("Deck A: contador en Control PRO")
+
+          # GANANCIA DE SEPARADORES
+
+          rx(
+              r'v142SepTrack\s*=\s*'
+              r'V142CreateSeparator\(selected\.Path\);',
+              """
+              lock(audio.Sync)
+              {
+                  v142SepTrack=
+                      V142CreateSeparator(
+                          selected.Path);
+
+                  v142SepTrack.Gain=
+                      Math.Clamp(
+                          config.V15SeparatorVolume,
+                          0,100)/100f;
+
+                  v142SepTrack.ActualGain=
+                      v142SepTrack.Gain;
+              }
+              """
+          )
+
+          # LOCALIZAR REPRODUCTOR DE PISADORES
+
+          pad=None
+
+          for method in re.finditer(
+              r'\bvoid\s+(\w+)\s*\('
+              r'\s*int\s+(\w+)\s*\)\s*\{',
+              s
+          ):
+              name=method.group(1).lower()
+
+              if name in (
+                  "playpad","triggerpad","firepad",
+                  "padplay","runpad","startpad",
+                  "playpisador","pad"
+              ):
+                  pad=method
+                  break
+
+          pad_available="false"
+
+          if pad:
+              name=pad.group(1)
+              arg=pad.group(2)
+
+              replacement=(
+                  "void "+name+"(int "+arg+")"
+                  "{V15PadAction(()=>"
+                  +name+"Original15("+arg+"));}\n"
+                  "void "+name+"Original15"
+                  "(int "+arg+"){"
+              )
+
+              s=s[:pad.start()]+replacement+s[pad.end():]
+
+              pad_available="true"
+
+              print("Pisadores localizados: "+name)
+
+          else:
+              print(
+                  "AVISO: no se localizo el metodo "
+                  "de pisadores. Control deshabilitado."
+              )
+
+          # FILAS DE COMANDOS
+
+          rx(
+              r'void\s+StartSong\s*\('
+              r'\s*Song\s+(\w+)\s*\)\s*\{',
+              "PLACEHOLDER_START"
+          )
+
+          # Recuperar el nombre del argumento
+          # directamente del codigo anterior.
+
+          original=p.read_text(
+              encoding="utf-8-sig"
+          )
+
+          match=re.search(
+              r'void\s+StartSong\s*\('
+              r'\s*Song\s+(\w+)\s*\)',
+              original
+          )
+
+          arg=match.group(1)
+
+          patch(
+              "PLACEHOLDER_START",
+              """
+              void StartSong(Song ARGUMENT)
+              {
+                  if(V15IsCommand(ARGUMENT))
+                  {
+                      V15ExecuteCommand(ARGUMENT);
+                      return;
+                  }
+              """.replace("ARGUMENT",arg)
+          )
+
+          rx(
+              r'void\s+AdvanceMusic\s*\(\s*\)\s*\{',
+              """
+              void AdvanceMusic()
+              {
+                  if(!EndCommandPending())
+                  {
+                      var command=Successor();
+
+                      if(V15IsCommand(command))
+                      {
+                          V15ExecuteCommand(command);
+                          return;
+                      }
+                  }
+              """
+          )
+
+          patch(
+              "EndCommandPending())",
+              "EndCommandPending())"
+          )
+
+          rx(
+              r'songs\.Count==0\s*\|\|\s*'
+              r'fade\.Value==0\s*\|\|\s*'
+              r'EndCommandPending\(\)',
+              """
+              songs.Count==0||
+              fade.Value==0||
+              EndCommandPending()||
+              V15IsCommand(Successor())
+              """
+          )
+
+          patch(
+              "song.ToString(),",
+              "V15SongTitle(song),"
+          )
+
+          patch(
+              "string PlaylistTime(string path)",
+              """
+              string PlaylistTimeOriginal15(
+                  string path)
+              """
+          )
+
+          patch(
+              "string PlaylistHour(int index)",
+              """
+              string PlaylistTime(string path)
+              {
+                  if(V15CommandPath(path))
+                      return "--";
+
+                  return PlaylistTimeOriginal15(
+                      path);
+              }
+
+              string PlaylistHour(int index)
+              """
+          )
+
+          patch(
+              "times[i]=cursor;",
+              """
+              times[i]=cursor;
+
+              if(V15IsCommand(songs[i]))
+                  continue;
+              """
+          )
+
+          # RECONOCER COMANDOS EN LISTAS M3U8
+
+          patch(
+              "if(!Path.IsPathRooted(path))",
+              """
+              if(V15CommandPath(path))
+              {
+                  paths.Add(path);
+                  continue;
+              }
+
+              if(!Path.IsPathRooted(path))
+              """
+          )
+
+          # ACTUALIZACION LIGERA
+
+          patch(
+              "V142UpdateStats();",
+              """
+              V142UpdateStats();
+
+              V15Tick();
+              """
+          )
+
+          # DETENER PREESCUCHA AL CONECTAR
+
+          rx(
+              r'void\s+StartRadio\s*\(\s*\)\s*\{',
+              """
+              void StartRadio()
+              {
+                  V15StopPre();
+              """
+          )
+
+          # FUNCIONES NUEVAS
+
+          methods=r"""
+
+              Label V15TimeLabel(Color color)
+              {
+                  return new Label
+                  {
+                      Text="--:--",
+                      Dock=DockStyle.Fill,
+                      AutoSize=false,
+                      ForeColor=color,
+                      BackColor=Color.FromArgb(
+                          12,20,28),
+                      Font=new Font(
+                          "Consolas",19,
+                          FontStyle.Bold),
+                      TextAlign=
+                          ContentAlignment.MiddleCenter,
+                      Margin=new Padding(2)
+                  };
+              }
+
+              sealed class V15Meter:Control
+              {
+                  float left;
+                  float right;
+
+                  public V15Meter()
+                  {
+                      DoubleBuffered=true;
+                      BackColor=Color.FromArgb(
+                          10,18,24);
+                  }
+
+                  public void SetLevels(
+                      float l,float r)
+                  {
+                      if(Math.Abs(left-l)<0.01f&&
+                          Math.Abs(right-r)<0.01f)
+                          return;
+
+                      left=l;
+                      right=r;
+
+                      Invalidate();
+                  }
+
+                  protected override void OnPaint(
+                      PaintEventArgs e)
+                  {
+                      base.OnPaint(e);
+
+                      int half=Math.Max(
+                          1,Height/2);
+
+                      DrawChannel(
+                          e.Graphics,"L",left,0,half);
+
+                      DrawChannel(
+                          e.Graphics,"R",right,
+                          half,half);
+                  }
+
+                  void DrawChannel(
+                      Graphics g,string name,
+                      float peak,int y,int h)
+                  {
+                      if(h<3||Width<25)return;
+
+                      TextRenderer.DrawText(
+                          g,name,Font,
+                          new Rectangle(0,y,12,h),
+                          Color.LightGray,
+                          TextFormatFlags.VerticalCenter);
+
+                      float db=20f*
+                          MathF.Log10(
+                              Math.Max(
+                                  0.0001f,peak));
+
+                      float ratio=Math.Clamp(
+                          (db+50f)/50f,0f,1f);
+
+                      int width=Width-16;
+
+                      int segments=16;
+
+                      int size=Math.Max(
+                          1,width/segments);
+
+                      for(int i=0;i<segments;i++)
+                      {
+                          Color color=
+                              Color.FromArgb(
+                                  35,46,54);
+
+                          if(i<ratio*segments)
+                          {
+                              color=i>=15
+                                  ?Color.Red
+                                  :i>=12
+                                  ?Color.Gold
+                                  :Color.MediumSpringGreen;
+                          }
+
+                          using var brush=
+                              new SolidBrush(color);
+
+                          g.FillRectangle(
+                              brush,
+                              14+i*size,
+                              y+1,
+                              Math.Max(1,size-1),
+                              Math.Max(1,h-2));
+                      }
+                  }
+              }
+
+              void V15MeterTap(
+                  float[] buffer,
+                  int offset,int count)
+              {
+                  float l=0,r=0;
+
+                  int end=Math.Min(
+                      buffer.Length,offset+count);
+
+                  for(int i=offset;i+1<end;i+=2)
+                  {
+                      l=Math.Max(
+                          l,Math.Abs(buffer[i]));
+
+                      r=Math.Max(
+                          r,Math.Abs(buffer[i+1]));
+                  }
+
+                  V15PeakMax(ref v15PeakL,l);
+                  V15PeakMax(ref v15PeakR,r);
+              }
+
+              static void V15PeakMax(
+                  ref float target,float value)
+              {
+                  if(!float.IsFinite(value))
+                      return;
+
+                  float previous;
+
+                  do
+                  {
+                      previous=Volatile.Read(
+                          ref target);
+
+                      if(value<=previous)
+                          return;
+                  }
+                  while(
+                      Interlocked.CompareExchange(
+                          ref target,value,previous)
+                      !=previous);
+              }
+
+              string V15FormatTime(double seconds)
+              {
+                  if(!double.IsFinite(seconds)||
+                      seconds<0)
+                      return "--:--";
+
+                  long value=(long)Math.Ceiling(
+                      Math.Min(seconds,359999));
+
+                  return (value/60).ToString("00")+
+                      ":"+(value%60).ToString("00");
+              }
+
+              void V15Tick()
+              {
+                  long now=Environment.TickCount64;
+
+                  if(now-v15LastMeter>=200)
+                  {
+                      v15LastMeter=now;
+
+                      float l=Interlocked.Exchange(
+                          ref v15PeakL,0f);
+
+                      float r=Interlocked.Exchange(
+                          ref v15PeakR,0f);
+
+                      v15Meter?.SetLevels(l,r);
+
+                      if(v15TimeA!=null)
+                      {
+                          string a="--:--";
+
+                          if(current!=null)
+                          {
+                              double duration=
+                                  TrackSeconds(
+                                      current,"Duration");
+
+                              double position=
+                                  TrackSeconds(
+                                      current,"Position");
+
+                              if(duration>0&&position>=0)
+                                  a=V15FormatTime(
+                                      Math.Max(
+                                          0,duration-position));
+                          }
+
+                          if(v15TimeA.Text!=a)
+                              v15TimeA.Text=a;
+                      }
+
+                      if(v15TimeB!=null)
+                      {
+                          Song song=nextSong;
+
+                          if(song==null&&songs.Count>0)
+                              song=Successor();
+
+                          string b=song==null
+                              ?"--:--"
+                              :V15FormatTime(
+                                  CachedDuration(song.Path));
+
+                          if(v15TimeB.Text!=b)
+                              v15TimeB.Text=b;
+                      }
+
+                      if(v15PreOutput!=null&&
+                          v15PreOutput.PlaybackState==
+                              PlaybackState.Stopped)
+                          V15StopPre();
+                  }
+
+                  if(now-v15LastDj>=3000)
+                  {
+                      v15LastDj=now;
+
+                      V15AutoDjTick();
+
+                      foreach(var track in
+                          v15PadTracks.Keys.ToArray())
+                      {
+                          if(track.Ended)
+                              v15PadTracks.Remove(track);
+                      }
+                  }
+              }
+
+              // DOS COLUMNAS DE AUTOMATIZACION
+
+              void V15AutomationColumns(TabPage page)
+              {
+                  var old=page.Controls
+                      .OfType<FlowLayoutPanel>()
+                      .FirstOrDefault();
+
+                  if(old==null)return;
+
+                  var items=old.Controls
+                      .Cast<Control>().ToArray();
+
+                  var table=new TableLayoutPanel
+                  {
+                      Dock=DockStyle.Fill,
+                      ColumnCount=2,
+                      RowCount=1,
+                      BackColor=Color.FromArgb(
+                          18,27,38),
+                      Margin=new Padding(0)
+                  };
+
+                  table.ColumnStyles.Add(
+                      new ColumnStyle(
+                          SizeType.Percent,50));
+
+                  table.ColumnStyles.Add(
+                      new ColumnStyle(
+                          SizeType.Percent,50));
+
+                  var left=Flow();
+                  var right=Flow();
+
+                  foreach(var panel in
+                      new[]{left,right})
+                  {
+                      panel.FlowDirection=
+                          FlowDirection.TopDown;
+
+                      panel.WrapContents=false;
+                      panel.AutoScroll=true;
+                      panel.Dock=DockStyle.Fill;
+                  }
+
+                  bool second=false;
+
+                  foreach(Control c in items)
+                  {
+                      if(c.Text==
+                          "MARCA DE INTRODUCCION")
+                          second=true;
+
+                      old.Controls.Remove(c);
+
+                      (second?right:left)
+                          .Controls.Add(c);
+                  }
+
+                  page.Controls.Remove(old);
+                  old.Dispose();
+
+                  table.Controls.Add(left,0,0);
+                  table.Controls.Add(right,1,0);
+
+                  page.Controls.Add(table);
+
+                  left.Controls.Add(
+                      LabelFor("VOLUMEN SEPARADORES"));
+
+                  V15VolumeSlider(
+                      left,
+                      config.V15SeparatorVolume,
+                      value=>{
+                          config.V15SeparatorVolume=
+                              value;
+
+                          lock(audio.Sync)
+                          {
+                              if(v142SepTrack!=null)
+                                  v142SepTrack.Gain=
+                                      value/100f;
+                          }
+
+                          Save();
+                      });
+
+                  right.Controls.Add(
+                      LabelFor("VOLUMEN PISADORES"));
+
+                  var padSlider=V15VolumeSlider(
+                      right,
+                      config.V15PadVolume,
+                      value=>{
+                          config.V15PadVolume=value;
+
+                          V15UpdatePadVolume();
+
+                          Save();
+                      });
+
+                  padSlider.Enabled=PAD_AVAILABLE;
+
+                  void Fit(FlowLayoutPanel panel)
+                  {
+                      int width=Math.Max(
+                          90,panel.ClientSize.Width-25);
+
+                      foreach(Control c in
+                          panel.Controls)
+                      {
+                          if(c is NumericUpDown number)
+                          {
+                              number.ForeColor=
+                                  Color.Black;
+
+                              number.BackColor=
+                                  Color.White;
+
+                              number.Width=
+                                  Math.Min(110,width);
+                          }
+                          else if(c is Label label)
+                          {
+                              label.MaximumSize=
+                                  new Size(width,0);
+                          }
+                          else if(c is CheckBox check)
+                          {
+                              check.Width=width;
+
+                              check.Height=40;
+                          }
+                          else
+                          {
+                              c.Width=width;
+                          }
+                      }
+                  }
+
+                  left.Resize+=(_,_)=>Fit(left);
+
+                  right.Resize+=(_,_)=>Fit(right);
+
+                  Fit(left);
+                  Fit(right);
+              }
+
+              TrackBar V15VolumeSlider(
+                  Control parent,int initial,
+                  Action<int> change)
+              {
+                  var label=LabelFor(
+                      Math.Clamp(initial,0,100)+"%");
+
+                  parent.Controls.Add(label);
+
+                  var slider=new TrackBar
+                  {
+                      Minimum=0,
+                      Maximum=100,
+                      Value=Math.Clamp(initial,0,100),
+                      TickFrequency=10,
+                      Width=220
+                  };
+
+                  slider.ValueChanged+=(_,_)=>{
+                      label.Text=slider.Value+"%";
+
+                      change(slider.Value);
+                  };
+
+                  parent.Controls.Add(slider);
+
+                  return slider;
+              }
+
+              // VOLUMEN DE PISADORES
+
+              Track[] V15TrackSnapshot()
+              {
+                  var flags=
+                      System.Reflection.BindingFlags
+                          .Instance|
+                      System.Reflection.BindingFlags
+                          .Public|
+                      System.Reflection.BindingFlags
+                          .NonPublic;
+
+                  var result=new HashSet<Track>();
+
+                  foreach(var field in
+                      audio.GetType().GetFields(flags))
+                  {
+                      if(field.GetValue(audio)
+                          is IEnumerable<Track> tracks)
+                      {
+                          foreach(var track in tracks)
+                              result.Add(track);
+                      }
+                  }
+
+                  return result.ToArray();
+              }
+
+              void V15PadAction(Action original)
+              {
+                  lock(audio.Sync)
+                  {
+                      var before=new HashSet<Track>(
+                          V15TrackSnapshot());
+
+                      original();
+
+                      foreach(var track in
+                          V15TrackSnapshot())
+                      {
+                          if(before.Contains(track))
+                              continue;
+
+                          float gain=track.Gain;
+
+                          v15PadTracks[track]=gain;
+
+                          track.Gain=gain*
+                              Math.Clamp(
+                                  config.V15PadVolume,
+                                  0,100)/100f;
+
+                          track.ActualGain=track.Gain;
+                      }
+                  }
+              }
+
+              void V15UpdatePadVolume()
+              {
+                  lock(audio.Sync)
+                  {
+                      foreach(var pair in
+                          v15PadTracks.ToArray())
+                      {
+                          if(pair.Key.Ended)
+                          {
+                              v15PadTracks.Remove(
+                                  pair.Key);
+
+                              continue;
+                          }
+
+                          pair.Key.Gain=pair.Value*
+                              Math.Clamp(
+                                  config.V15PadVolume,
+                                  0,100)/100f;
+                      }
+                  }
+              }
+
+              // PANEL CONTROL PRO
+
+              void V15BuildControls(TabPage page)
+              {
+                  config.V15Folders??=new();
+
+                  var p=Flow();
+
+                  p.FlowDirection=
+                      FlowDirection.TopDown;
+
+                  p.WrapContents=false;
+                  p.AutoScroll=true;
+
+                  page.Controls.Add(p);
+
+                  var heading=LabelFor(
+                      "CONTROL PROFESIONAL",14);
+
+                  heading.ForeColor=gold;
+
+                  p.Controls.Add(heading);
+
+                  Btn(p,"CONSOLA FLOTANTE",
+                      V15OpenFloating,green,285);
+
+                  Btn(p,"PANTALLA COMPLETA - F11",
+                      V15FullScreenToggle,blue,285);
+
+                  if(v15TimeA==null)
+                  {
+                      v15TimeA=V15TimeLabel(
+                          Color.MediumSpringGreen);
+
+                      v15TimeA.Dock=DockStyle.None;
+                      v15TimeA.Size=new Size(180,40);
+
+                      p.Controls.Add(v15TimeA);
+                  }
+
+                  p.Controls.Add(LabelFor(
+                      "PREESCUCHA PRIVADA",13));
+
+                  v15PreDevices=new ComboBox
+                  {
+                      DropDownStyle=
+                          ComboBoxStyle.DropDownList,
+                      Width=285
+                  };
+
+                  p.Controls.Add(v15PreDevices);
+
+                  Btn(p,"BUSCAR SALIDAS DE AUDIO",
+                      V15RefreshDevices,blue,285);
+
+                  var safe=new CheckBox
+                  {
+                      Text=
+                          "Salida independiente: no va al aire",
+                      ForeColor=Color.White,
+                      Width=320,
+                      Height=35
+                  };
+
+                  safe.CheckedChanged+=(_,_)=>{
+                      v15PreConfirmed=safe.Checked;
+
+                      if(!safe.Checked)
+                          V15StopPre();
+                  };
+
+                  p.Controls.Add(safe);
+
+                  v15PreDevices.SelectedIndexChanged+=
+                      (_,_)=>{
+                          V15StopPre();
+
+                          safe.Checked=false;
+
+                          if(v15PreDevices.SelectedItem
+                              is V15Endpoint item)
+                          {
+                              config.V15PreDevice=item.Id;
+
+                              Save();
+                          }
+                      };
+
+                  Btn(p,"PREESCUCHAR SELECCION",
+                      V15StartPre,green,285);
+
+                  Btn(p,"DETENER PREESCUCHA",
+                      V15StopPre,red,285);
+
+                  v15PreStatus=LabelFor(
+                      "Selecciona audifonos independientes");
+
+                  v15PreStatus.MaximumSize=
+                      new Size(320,0);
+
+                  p.Controls.Add(v15PreStatus);
+
+                  V15VolumeSlider(
+                      p,config.V15PreVolume,
+                      value=>{
+                          config.V15PreVolume=value;
+
+                          if(v15PreReader!=null)
+                              v15PreReader.Volume=
+                                  value/100f;
+
+                          Save();
+                      });
+
+                  p.Controls.Add(LabelFor(
+                      "COMANDOS DE PROGRAMACION",13));
+
+                  Btn(p,"+ COMANDO STOP",()=>{
+                      V15InsertCommand(V15StopCommand);
+                  },red,285);
+
+                  Btn(p,"+ COMANDO FIN STREAM",()=>{
+                      V15InsertCommand(V15EndCommand);
+                  },red,285);
+
+                  p.Controls.Add(LabelFor(
+                      "AUTO DJ INTELIGENTE",13));
+
+                  var genres=new ComboBox
+                  {
+                      DropDownStyle=
+                          ComboBoxStyle.DropDownList,
+
+                      Width=285
+                  };
+
+                  genres.Items.AddRange(
+                      new object[]{
+                          "Parrandera",
+                          "Tropical",
+                          "Vallenato",
+                          "Villancicos",
+                          "Viejoteca",
+                          "Crossover"
+                      });
+
+                  genres.SelectedItem=config.V15Genre;
+
+                  if(genres.SelectedIndex<0)
+                      genres.SelectedIndex=0;
+
+                  p.Controls.Add(genres);
+
+                  var folder=LabelFor(
+                      V15CurrentFolder());
+
+                  folder.MaximumSize=
+                      new Size(320,0);
+
+                  p.Controls.Add(folder);
+
+                  genres.SelectedIndexChanged+=(_,_)=>{
+                      config.V15Genre=
+                          genres.SelectedItem.ToString();
+
+                      folder.Text=V15CurrentFolder();
+
+                      Save();
+
+                      _=V15ScanDj();
+                  };
+
+                  Btn(p,"CARPETA DEL GENERO",()=>{
+                      using var dlg=
+                          new FolderBrowserDialog();
+
+                      string currentFolder=
+                          V15CurrentFolder();
+
+                      if(Directory.Exists(currentFolder))
+                          dlg.SelectedPath=currentFolder;
+
+                      if(dlg.ShowDialog()!=
+                          DialogResult.OK)
+                          return;
+
+                      config.V15Folders[
+                          config.V15Genre]=
+                              dlg.SelectedPath;
+
+                      folder.Text=dlg.SelectedPath;
+
+                      Save();
+
+                      _=V15ScanDj();
+                  },blue,285);
+
+                  var auto=new CheckBox
+                  {
+                      Text="Auto DJ: rellenar lista",
+                      Checked=config.V15AutoDj,
+                      ForeColor=Color.White,
+                      Width=320
+                  };
+
+                  auto.CheckedChanged+=(_,_)=>{
+                      config.V15AutoDj=auto.Checked;
+
+                      Save();
+                  };
+
+                  p.Controls.Add(auto);
+
+                  Btn(p,"AGREGAR MUSICA AUTO DJ",()=>{
+                      V15FillDj(10);
+                  },green,285);
+
+                  Btn(p,"RECARGAR BIBLIOTECA",()=>{
+                      _=V15ScanDj();
+                  },blue,285);
+
+                  v15DjStatus=LabelFor(
+                      "Biblioteca sin cargar");
+
+                  v15DjStatus.ForeColor=
+                      Color.LightGreen;
+
+                  p.Controls.Add(v15DjStatus);
+
+                  Shown+=(_,_)=>{
+                      V15RefreshDevices();
+                  };
+              }
+
+              // CONSOLA FLOTANTE
+
+              IEnumerable<Button> V15Buttons(
+                  Control parent)
+              {
+                  foreach(Control c in parent.Controls)
+                  {
+                      if(c is Button button)
+                          yield return button;
+
+                      foreach(var child in
+                          V15Buttons(c))
+                          yield return child;
+                  }
+              }
+
+              void V15ClickButton(string name)
+              {
+                  var button=V15Buttons(this)
+                      .FirstOrDefault(b=>
+                          b.Text==name||
+                          b.Text.EndsWith(" "+name,
+                              StringComparison.Ordinal));
+
+                  if(button!=null&&button.Enabled)
+                      button.PerformClick();
+              }
+
+              void V15OpenFloating()
+              {
+                  if(v15Floating!=null&&
+                      !v15Floating.IsDisposed)
+                  {
+                      v15Floating.Activate();
+                      return;
+                  }
+
+                  v15Floating=new Form
+                  {
+                      Text="Diciembre Control",
+                      TopMost=true,
+                      ShowInTaskbar=false,
+
+                      FormBorderStyle=
+                          FormBorderStyle.SizableToolWindow,
+
+                      Size=new Size(435,380),
+
+                      BackColor=Color.FromArgb(
+                          12,20,28)
+                  };
+
+                  var controls=Flow();
+
+                  controls.FlowDirection=
+                      FlowDirection.LeftToRight;
+
+                  controls.AutoScroll=true;
+
+                  v15Floating.Controls.Add(controls);
+
+                  foreach(string name in
+                      new[]{
+                          "PLAY","PAUSA","STOP",
+                          "SIGUIENTE",
+                          "REINICIAR + SUBIR",
+                          "BAJAR MUSICA",
+                          "SUBIR MUSICA"
+                      })
+                  {
+                      string command=name;
+
+                      Btn(controls,name,
+                          ()=>V15ClickButton(command),
+                          name=="STOP"?red:blue,
+                          185);
+                  }
+
+                  Btn(controls,"SEPARADOR",()=>{
+                      V142PlaySeparator(false);
+                  },green,185);
+
+                  Btn(controls,"DETENER SEPARADOR",
+                      V142StopSeparator,red,185);
+
+                  for(int i=0;i<12;i++)
+                  {
+                      string fallback="PAD "+(i+1);
+
+                      string file=
+                          config.Pads!=null&&
+                          i<config.Pads.Length
+                          ?config.Pads[i]:"";
+
+                      string name=
+                          string.IsNullOrWhiteSpace(file)
+                          ?fallback
+                          :Path.GetFileNameWithoutExtension(
+                              file);
+
+                      string target=name;
+
+                      Btn(controls,name,()=>{
+                          V15ClickButton(target);
+                      },blue,185);
+                  }
+
+                  v15Floating.Show(this);
+              }
+
+              // PANTALLA COMPLETA
+
+              void V15FullScreenToggle()
+              {
+                  if(!v15FullScreen)
+                  {
+                      v15OldBorder=FormBorderStyle;
+                      v15OldState=WindowState;
+                      v15OldBounds=Bounds;
+
+                      WindowState=
+                          FormWindowState.Normal;
+
+                      FormBorderStyle=
+                          FormBorderStyle.None;
+
+                      WindowState=
+                          FormWindowState.Maximized;
+
+                      v15FullScreen=true;
+                  }
+                  else
+                  {
+                      WindowState=
+                          FormWindowState.Normal;
+
+                      FormBorderStyle=v15OldBorder;
+                      Bounds=v15OldBounds;
+                      WindowState=v15OldState;
+
+                      v15FullScreen=false;
+                  }
+              }
+
+              // PREESCUCHA INDEPENDIENTE
+
+              sealed class V15Endpoint
+              {
+                  public string Id;
+                  public string Name;
+
+                  public override string ToString()
+                  {
+                      return Name;
+                  }
+              }
+
+              void V15RefreshDevices()
+              {
+                  if(v15PreDevices==null)return;
+
+                  V15StopPre();
+
+                  v15PreConfirmed=false;
+
+                  v15PreDevices.Items.Clear();
+
+                  try
+                  {
+                      using var en=
+                          new MMDeviceEnumerator();
+
+                      foreach(var device in
+                          en.EnumerateAudioEndPoints(
+                              DataFlow.Render,
+                              DeviceState.Active))
+                      {
+                          try
+                          {
+                              if(device.ID==audio.Device.ID)
+                                  continue;
+
+                              v15PreDevices.Items.Add(
+                                  new V15Endpoint
+                                  {
+                                      Id=device.ID,
+                                      Name=device.FriendlyName
+                                  });
+                          }
+                          finally
+                          {
+                              device.Dispose();
+                          }
+                      }
+
+                      for(int i=0;
+                          i<v15PreDevices.Items.Count;i++)
+                      {
+                          var item=
+                              (V15Endpoint)
+                              v15PreDevices.Items[i];
+
+                          if(item.Id==config.V15PreDevice)
+                          {
+                              v15PreDevices.SelectedIndex=i;
+                              break;
+                          }
+                      }
+                  }
+                  catch(Exception ex)
+                  {
+                      v15PreStatus.Text=ex.Message;
+                  }
+              }
+
+              void V15StartPre()
+              {
+                  V15StopPre();
+
+                  if(!v15PreConfirmed)
+                  {
+                      v15PreStatus.Text=
+                          "Confirma salida privada primero";
+
+                      return;
+                  }
+
+                  if(v15PreDevices.SelectedItem
+                      is not V15Endpoint endpoint)
+                  {
+                      v15PreStatus.Text=
+                          "Selecciona audifonos";
+
+                      return;
+                  }
+
+                  if(endpoint.Id==audio.Device.ID||
+                      (streamDevice!=null&&
+                       endpoint.Id==streamDevice.ID))
+                  {
+                      v15PreStatus.Text=
+                          "Salida utilizada por la radio";
+
+                      return;
+                  }
+
+                  int index=musicList.SelectedIndex;
+
+                  if(index<0||index>=songs.Count||
+                      V15IsCommand(songs[index]))
+                  {
+                      v15PreStatus.Text=
+                          "Selecciona una cancion";
+
+                      return;
+                  }
+
+                  try
+                  {
+                      using var en=
+                          new MMDeviceEnumerator();
+
+                      v15PreEndpoint=
+                          en.GetDevice(endpoint.Id);
+
+                      v15PreReader=
+                          new AudioFileReader(
+                              songs[index].Path);
+
+                      v15PreReader.Volume=
+                          Math.Clamp(
+                              config.V15PreVolume,
+                              0,100)/100f;
+
+                      v15PreOutput=new WasapiOut(
+                          v15PreEndpoint,
+                          AudioClientShareMode.Shared,
+                          false,200);
+
+                      v15PreOutput.Init(
+                          new SampleToWaveProvider16(
+                              v15PreReader));
+
+                      v15PreOutput.Play();
+
+                      v15PreStatus.Text=
+                          "PREESCUCHA: "+
+                          songs[index].ToString();
+                  }
+                  catch(Exception ex)
+                  {
+                      V15StopPre();
+
+                      v15PreStatus.Text=
+                          ex.GetBaseException().Message;
+                  }
+              }
+
+              void V15StopPre()
+              {
+                  try{v15PreOutput?.Stop();}catch{}
+
+                  try{v15PreOutput?.Dispose();}catch{}
+
+                  try{v15PreReader?.Dispose();}catch{}
+
+                  try{v15PreEndpoint?.Dispose();}catch{}
+
+                  v15PreOutput=null;
+                  v15PreReader=null;
+                  v15PreEndpoint=null;
+
+                  if(v15PreStatus!=null)
+                      v15PreStatus.Text=
+                          "Preescucha detenida";
+              }
+
+              // COMANDOS INDEPENDIENTES
+
+              static bool V15CommandPath(string path)
+              {
+                  return path==V15StopCommand||
+                      path==V15EndCommand;
+              }
+
+              bool V15IsCommand(Song song)
+              {
+                  return song!=null&&
+                      V15CommandPath(song.Path);
+              }
+
+              string V15SongTitle(Song song)
+              {
+                  if(song.Path==V15StopCommand)
+                      return "[COMANDO] DETENER MUSICA";
+
+                  if(song.Path==V15EndCommand)
+                      return "[COMANDO] FIN STREAM";
+
+                  return song.ToString();
+              }
+
+              void V15InsertCommand(string command)
+              {
+                  int selected=musicList.SelectedIndex;
+
+                  int index=selected>=0
+                      ?Math.Min(
+                          songs.Count,selected+1)
+                      :songs.Count;
+
+                  lock(audio.Sync)
+                  {
+                      songs.Insert(
+                          index,new Song(command));
+                  }
+
+                  RefreshLists();
+
+                  musicList.SelectedIndex=index;
+
+                  Save();
+
+                  notice="Comando agregado";
+              }
+
+              void V15ExecuteCommand(Song command)
+              {
+                  if(command==null||adRunning)
+                      return;
+
+                  bool end=
+                      command.Path==V15EndCommand;
+
+                  V142StopSeparator();
+
+                  lock(audio.Sync)
+                  {
+                      audio.Remove(current);
+                      audio.Remove(next);
+
+                      current=null;
+                      next=null;
+
+                      currentSong=null;
+                      nextSong=null;
+
+                      paused=false;
+                  }
+
+                  endAfterPlaylist=false;
+
+                  if(end)
+                  {
+                      DisconnectRadio();
+
+                      notice="COMANDO FIN STREAM ejecutado";
+                  }
+                  else
+                  {
+                      notice="COMANDO STOP ejecutado";
+                  }
+
+                  RefreshLists();
+              }
+
+              // AUTO DJ POR GENEROS
+
+              string V15CurrentFolder()
+              {
+                  config.V15Folders??=new();
+
+                  return config.V15Folders.TryGetValue(
+                      config.V15Genre,out string folder)
+                      ?folder:"";
+              }
+
+              async Task V15ScanDj()
+              {
+                  int version=Interlocked.Increment(
+                      ref v15ScanVersion);
+
+                  string folder=V15CurrentFolder();
+
+                  v15DjFiles=new();
+
+                  if(v15DjStatus!=null)
+                      v15DjStatus.Text=
+                          "Leyendo biblioteca...";
+
+                  if(!Directory.Exists(folder))
+                  {
+                      if(v15DjStatus!=null)
+                          v15DjStatus.Text=
+                              "Selecciona carpeta del genero";
+
+                      return;
+                  }
+
+                  try
+                  {
+                      var files=await Task.Run(()=>{
+                          var options=
+                              new EnumerationOptions
+                              {
+                                  RecurseSubdirectories=true,
+                                  IgnoreInaccessible=true,
+                                  AttributesToSkip=
+                                      FileAttributes.ReparsePoint
+                              };
+
+                          var result=new List<string>();
+
+                          foreach(var file in
+                              Directory.EnumerateFiles(
+                                  folder,"*",options))
+                          {
+                              if(version!=Volatile.Read(
+                                  ref v15ScanVersion))
+                                  break;
+
+                              if(V142AudioFile(file))
+                                  result.Add(file);
+
+                              if(result.Count>=20000)
+                                  break;
+                          }
+
+                          return result;
+                      });
+
+                      if(closing||
+                          version!=v15ScanVersion)
+                          return;
+
+                      v15DjFiles=files;
+
+                      v15DjStatus.Text=
+                          config.V15Genre+": "+
+                          files.Count+" canciones";
+                  }
+                  catch(Exception ex)
+                  {
+                      if(!closing&&
+                          version==v15ScanVersion)
+                          v15DjStatus.Text=ex.Message;
+                  }
+              }
+
+              void V15FillDj(int amount)
+              {
+                  if(v15DjFiles.Count==0)
+                  {
+                      notice="Biblioteca Auto DJ vacia";
+                      return;
+                  }
+
+                  int currentIndex=
+                      currentSong==null
+                      ?-1:songs.IndexOf(currentSong);
+
+                  var pending=songs
+                      .Skip(Math.Max(
+                          0,currentIndex+1))
+                      .ToList();
+
+                  if(endAfterPlaylist||
+                      pending.Any(V15IsCommand))
+                  {
+                      notice="Auto DJ: cierre programado";
+
+                      return;
+                  }
+
+                  var used=new HashSet<string>(
+                      songs.Select(x=>x.Path),
+                      StringComparer.OrdinalIgnoreCase);
+
+                  var candidates=v15DjFiles
+                      .Where(path=>!used.Contains(path))
+                      .ToList();
+
+                  if(candidates.Count==0)
+                  {
+                      var recent=new HashSet<string>(
+                          pending.Select(x=>x.Path)
+                          .Concat(songs.TakeLast(30)
+                              .Select(x=>x.Path)),
+                          StringComparer.OrdinalIgnoreCase);
+
+                      if(currentSong!=null)
+                          recent.Add(currentSong.Path);
+
+                      candidates=v15DjFiles
+                          .Where(path=>
+                              !recent.Contains(path))
+                          .ToList();
+                  }
+
+                  int added=0;
+
+                  lock(audio.Sync)
+                  {
+                      for(int i=0;
+                          i<amount&&candidates.Count>0;i++)
+                      {
+                          int position=
+                              Random.Shared.Next(
+                                  candidates.Count);
+
+                          string path=candidates[position];
+
+                          candidates.RemoveAt(position);
+
+                          var song=new Song(path);
+
+                          songs.Add(song);
+
+                          v15AutomaticSongs.Add(song);
+
+                          added++;
+                      }
+
+                      if(currentIndex>60&&
+                          songs.Count>500)
+                      {
+                          for(int i=currentIndex-30;
+                              i>=0;i--)
+                          {
+                              if(v15AutomaticSongs
+                                  .Remove(songs[i]))
+                              {
+                                  songs.RemoveAt(i);
+                              }
+                          }
+                      }
+                  }
+
+                  if(added>0)
+                  {
+                      RefreshLists();
+
+                      Save();
+
+                      notice="Auto DJ: "+
+                          added+" canciones agregadas";
+                  }
+              }
+
+              void V15AutoDjTick()
+              {
+                  if(!config.V15AutoDj||
+                      current==null||
+                      paused||
+                      adRunning||
+                      endAfterPlaylist||
+                      v15DjFiles.Count==0)
+                      return;
+
+                  int index=songs.IndexOf(currentSong);
+
+                  var pending=songs.Skip(
+                      Math.Max(0,index+1)).ToList();
+
+                  if(pending.Any(V15IsCommand))
+                      return;
+
+                  if(pending.Count<=2)
+                      V15FillDj(8);
+              }
+
+              void TickStudioOriginal142()
+          """
+
+          methods=methods.replace(
+              "PAD_AVAILABLE",pad_available
+          )
+
+          patch(
+              "void TickStudioOriginal142()",
+              methods
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          # ACTUALIZAR VERSION
+
+          p=Path("pc/DiciembreStudio.csproj")
+
+          s=p.read_text(encoding="utf-8-sig")
+
+          s=s.replace(
+              "<Version>1.4.2</Version>",
+              "<Version>1.5.0</Version>"
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          print("Diciembre Studio 1.5 preparado")
+          '@ | Set-Content patch_pc150.py -Encoding UTF8
+
+          python patch_pc150.py
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Compilar Studio PC 1.5
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o "$PWD/publish"
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Crear instalador PC 1.5
+        shell: pwsh
+        run: |
+          & ./instalador150.ps1
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.5
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.5
+          path: publish/
+          if-no-files-found: error
 

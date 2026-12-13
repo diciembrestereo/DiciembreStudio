@@ -1,1 +1,384 @@
 
+name: Diciembre Studio PRO 0.9.3
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Recuperar Studio 0.9.2
+        run: |
+          python3 - <<'PY'
+          import subprocess, textwrap
+          from pathlib import Path
+          w = Path('.github/workflows')
+          required = ['studio-pro.yml', 'studio-05.yml', 'studio-06.yml',
+                      'studio-07.yml', 'studio-08.yml', 'studio-09.yml',
+                      'studio-091.yml', 'studio-092.yml']
+          for f in required:
+              if not (w/f).is_file():
+                  raise SystemExit('Falta el workflow: '+f)
+          lines = (w/'studio-092.yml').read_text().splitlines()
+          a = next(i for i,l in enumerate(lines) if l.strip() == '- name: Recuperar Studio 0.9.1')
+          b = next(i for i,l in enumerate(lines) if l.strip() == '- name: Corregir ganancia PCM y crossfade')
+          c = next(i for i,l in enumerate(lines) if l.strip() == '- name: Compilar Studio 0.9.2')
+          for start,end in [(a,b),(b,c)]:
+              assert lines[start+1].strip() == 'run: |'
+              script = textwrap.dedent('\n'.join(lines[start+2:end]))+'\n'
+              subprocess.run(['bash','-e'],input=script,text=True,check=True)
+          root = Path('app/src/main/java/com/diciembre/pro')
+          expected = ['Studio','Main','Encoder','FloatingConsole','MusicLibrary',
+                      'AudioFx','RadioLink','Automation','PlaybackService','MusicDeck']
+          for cls in expected:
+              if not (root/(cls+'.java')).is_file():
+                  raise SystemExit('Falta código: '+cls)
+          gradle = Path('app/build.gradle').read_text()
+          for expected_text in ["versionName '0.9.2'", "versionCode 11", "applicationId 'com.diciembre.studio.pro.v092'"]:
+              if expected_text not in gradle:
+                  raise SystemExit('Identidad inesperada: '+expected_text)
+          PY
+      - name: Aplicar mejoras 0.9.3
+        run: |
+          patch --batch --forward --fuzz=0 -p1 <<'PATCH093'
+          --- a/app/build.gradle
+          +++ b/app/build.gradle
+          @@ -5,11 +5,11 @@
+             namespace 'com.diciembre.pro'
+             compileSdk 35
+             defaultConfig {
+          -    applicationId 'com.diciembre.studio.pro.v092'
+          +    applicationId 'com.diciembre.studio.pro.v093'
+               minSdk 29
+               targetSdk 34
+          -    versionCode 11
+          -    versionName '0.9.2'
+          +    versionCode 12
+          +    versionName '0.9.3'
+             }
+             compileOptions {
+               sourceCompatibility JavaVersion.VERSION_17
+          --- a/app/src/main/AndroidManifest.xml
+          +++ b/app/src/main/AndroidManifest.xml
+          @@ -12,7 +12,7 @@
+               <uses-permission android:name="android.permission.WAKE_LOCK"/>
+               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+               <application
+          -    android:label="Diciembre Studio 0.9.2"
+          +    android:label="Diciembre Studio 0.9.3"
+               android:theme="@android:style/Theme.Material.NoActionBar"
+               android:allowBackup="false"
+               android:allowAudioPlaybackCapture="true"
+          --- a/app/src/main/java/com/diciembre/pro/FloatingConsole.java
+          +++ b/app/src/main/java/com/diciembre/pro/FloatingConsole.java
+          @@ -353,7 +353,7 @@
+                     Math.round(studio.gain*studio.envelope)+"%");
+           
+                   playButton.setText(
+          -          studio.playing()?"Ⅱ Pausa":"▶ Play");
+          +          studio.wantMusic?"Ⅱ Pausa":"▶ Play");
+           
+                   for(int i=0;i<12;i++){
+           
+          --- a/app/src/main/java/com/diciembre/pro/Main.java
+          +++ b/app/src/main/java/com/diciembre/pro/Main.java
+          @@ -162,7 +162,7 @@
+               logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+               body.addView(logo,new LinearLayout.LayoutParams(-1,dp(92)));
+               text(body,"DICIEMBRE STUDIO",25,GOLD);
+          -    text(body,"PROFESSIONAL RADIO  /  V0.9.2",
+          +    text(body,"PROFESSIONAL RADIO  /  V0.9.3",
+                 12,0xffafbdcb);
+               text(body,"¡Como aquellos diciembres!",
+                 13,Color.WHITE);
+          @@ -934,7 +934,7 @@
+                 timing.setText(time(pos)+" / "+time(total));
+                 progress.setProgress(total>0?
+                   (int)(1000L*pos/total):0);
+          -      playButton.setText(studio.playing()?
+          +      playButton.setText(studio.wantMusic?
+                   "Ⅱ Pausa":"▶ Play");
+                 if(!dragging)
+                   cross.setProgress((int)(studio.mixProgress*100));
+          --- a/app/src/main/java/com/diciembre/pro/PlaybackService.java
+          +++ b/app/src/main/java/com/diciembre/pro/PlaybackService.java
+          @@ -57,8 +57,10 @@
+               if(i!=null&&"STOP".equals(i.getAction())){
+                 studio.automation.finish();
+                 studio.stopMusic();
+          -      stopSelf();
+          -      return START_NOT_STICKY;
+          +      if(!studio.hasActivePads()&&studio.voice==null){
+          +        stopSelf();
+          +        return START_NOT_STICKY;
+          +      }
+               }
+           
+               if(wake==null){
+          @@ -81,7 +83,7 @@
+           
+                 if(studio.wantMusic||
+                    studio.automation.running||
+          -         studio.voice!=null){
+          +         studio.voice!=null||studio.hasActivePads()){
+                   idle=0;
+                 }else{
+                   idle++;
+          --- a/app/src/main/java/com/diciembre/pro/Studio.java
+          +++ b/app/src/main/java/com/diciembre/pro/Studio.java
+          @@ -28,7 +28,7 @@
+             MusicDeck music,next,warm;
+             MediaPlayer voice;
+             Uri warmUri;
+          -  int warmFailed=-1;
+          +  Uri warmFailed;
+             boolean fadeWaiting;
+             float pendingManual=-1f;
+             boolean wantMusic=false;
+          @@ -62,7 +62,7 @@
+             float envelope=1f;
+             float manualMix=-1f;
+             float mixProgress=0f;
+          -  long fadeStart;
+          +  int fadePosition;
+             int fadeLength=4000;
+             String message="Estudio listo";
+           
+          @@ -257,8 +257,11 @@
+           
+             void applyMusicGain(){
+               float level=musicLevel();
+          -    volume(music,next==null?level:level*(1f-mixProgress));
+          -    volume(next,level*mixProgress);
+          +    // Si B se queda sin datos, A conserva su nivel mientras siga sonando.
+          +    float f=next!=null&&next.isPlaying()?mixProgress:0f;
+          +    if(next!=null&&next.isPlaying()&&music!=null&&!music.isPlaying())f=1f;
+          +    volume(music,level*(1f-f));
+          +    volume(next,level*f);
+             }
+           
+             void setDuck(boolean down){
+          @@ -279,7 +282,7 @@
+             }
+           
+             void cancelMix(){
+          -    drop(warm);warm=null;warmUri=null;warmFailed=-1;
+          +    drop(warm);warm=null;warmUri=null;warmFailed=null;
+               fadeWaiting=false;pendingManual=-1f;
+               drop(next);
+               next=null;
+          @@ -368,13 +371,12 @@
+               if(locked())return;
+               wantMusic=false;
+               endHandled=true;
+          -    if(locked())return;
+           
+               cancelMix();
+           
+               if(music!=null){
+                 try{
+          -        if(music.isPlaying())music.pause();
+          +        music.pause();
+                   music.seekTo(0);
+                 }catch(Exception e){}
+               }
+          @@ -413,7 +415,6 @@
+               if(locked())return;
+               wantMusic=false;
+               endHandled=true;
+          -    if(locked())return;
+               cancelMix();
+               drop(music);
+               music=null;
+          @@ -428,17 +429,17 @@
+               int n=successor();
+               if(n<0||next!=null){drop(warm);warm=null;warmUri=null;return;}
+               Uri uri=songs.get(n);
+          -    if(warm!=null&&uri.equals(warmUri))return;
+          +    if(warm!=null&&uri.equals(warmUri)){warm.trimStart();return;}
+               drop(warm);warm=null;warmUri=null;
+          -    if(n==warmFailed)return;
+          +    if(uri.equals(warmFailed))return;
+               try{
+                 MusicDeck w=new MusicDeck(ctx,uri);
+                 warm=w;warmUri=uri;
+                 w.error=()->{
+          -        if(warm==w){warm=null;warmUri=null;warmFailed=n;drop(w);}
+          +        if(warm==w){warm=null;warmUri=null;warmFailed=uri;drop(w);}
+                 };
+                 w.scanEdges();
+          -    }catch(Exception e){warmFailed=n;}
+          +    }catch(Exception e){warmFailed=uri;}
+             }
+           
+             MusicDeck takeWarm(int n){
+          @@ -450,7 +451,7 @@
+           
+             void beginMix(){
+               int n=successor();
+          -    if(n<0||next!=null)return;
+          +    if(n<0||n==index||next!=null)return;
+               preload();
+               if(warm==null||!warm.ready())return;
+               MusicDeck w=takeWarm(n);
+          @@ -460,7 +461,7 @@
+               next.done=()->{if(next==w)cancelMix();};
+               next.error=()->{if(next==w){cancelMix();message="Error de mezcla";}};
+               manualMix=pendingManual;pendingManual=-1f;
+          -    fadeWaiting=true;fadeStart=0;
+          +    fadeWaiting=true;fadePosition=0;
+               mixProgress=0f;
+               next.start();
+             }
+          @@ -476,24 +477,27 @@
+             }
+           
+             void cross(int n){
+          -    if(locked()||!playing()||automation.hasPending())return;
+          +    if(locked())return;
+               if(n==0){cancelMix();return;}
+          +    if(!wantMusic||music==null||automation.hasPending()||successor()==index)return;
+               if(next==null){pendingManual=n/100f;beginMix();return;}
+               manualMix=n/100f;
+             }
+           
+             void mixTick(){
+               if(next!=null){
+          +      // Una tanda pendiente tiene prioridad si B aún no ha empezado a mezclarse.
+          +      if(automation.hasPending()&&mixProgress==0f){cancelMix();return;}
+                 if(fadeWaiting){
+                   if(!next.isPlaying()){applyMusicGain();return;}
+                   fadeWaiting=false;
+          -        fadeStart=SystemClock.elapsedRealtime();
+          +        fadePosition=next.getCurrentPosition();
+                   fadeLength=Math.max(100,Math.min(Math.max(1,fade)*1000,
+                     Math.max(100,music.endPosition()-position())));
+                 }
+                 if(!next.isPlaying()){applyMusicGain();return;}
+                 float f=manualMix>=0?manualMix:Math.min(1f,
+          -        (SystemClock.elapsedRealtime()-fadeStart)/(float)fadeLength);
+          +        Math.max(0,next.getCurrentPosition()-fadePosition)/(float)fadeLength);
+                 mixProgress=f;applyMusicGain();
+                 if(f>=1f)promote();
+                 return;
+          @@ -501,17 +505,17 @@
+               applyMusicGain();
+               if(!wantMusic||!playing()||locked())return;
+               int remaining=music.endPosition()-position();
+          -    if(duration()>0&&remaining<=Math.max(20000,fade*1000+10000))preload();
+          +    if(pendingManual>=0f || (duration()>0&&remaining<=Math.max(30000,fade*1000+15000)))preload();
+               if(automation.hasPending()){
+                 pendingManual=-1f;
+                 return;
+               }
+          -    if(pendingManual>=0f || (fade>0&&duration()>0&&remaining<=fade*1000)){
+          +    if(successor()!=index&&(pendingManual>=0f || (fade>0&&duration()>0&&remaining<=fade*1000))){
+                 beginMix();
+               }
+               // Sin crossfade o si la cola no está preparada, no cortar antes
+               // de tiempo. La finalización normal reutiliza la pista precargada.
+          -    if(next==null&&fade==0&&warm!=null&&warm.ready()&&
+          +    if(next==null&&(fade==0||successor()==index)&&warm!=null&&warm.ready()&&
+                  music.hasTrimEnd()&&remaining<=0){
+                 music.pause();onMusicEnded(music);
+               }
+          @@ -549,6 +553,7 @@
+                   return true;
+                 });
+                 p.start();
+          +      ensurePlayback();
+               }catch(Exception e){
+                 drop(padPlayers[n]);
+                 padPlayers[n]=null;
+          @@ -561,8 +566,8 @@
+               try{
+                 voice=player(u);
+                 voiceMode=mode;
+          -      wasPlaying=playing();
+          -      cancelMix();
+          +      wasPlaying=wantMusic;
+          +      // Conservar la mezcla en curso: ambos decks comparten la atenuación.
+                 voice.setOnCompletionListener(x->finishNote());
+                 voice.setOnErrorListener((x,w,e)->{
+                   finishNote();
+          @@ -572,6 +577,7 @@
+                 envelope=duckPercent/100f;
+                 applyMusicGain();
+                 voice.start();
+          +      ensurePlayback();
+                 message="Nota de voz al aire";
+               }catch(Exception e){
+                 finishNote();
+          @@ -584,7 +590,7 @@
+               drop(voice);
+               voice=null;
+               try{
+          -      if(wasPlaying&&music!=null&&playing()){
+          +      if(wasPlaying&&music!=null&&wantMusic){
+                   if(voiceMode==0)restart();
+                   // Continuar sin interrumpir la musica.
+                   if(voiceMode==2)skip();
+          @@ -593,6 +599,11 @@
+               message="Nota finalizada";
+             }
+           
+          +  boolean hasActivePads(){
+          +    for(MediaPlayer p:padPlayers)if(p!=null)return true;
+          +    return false;
+          +  }
+          +
+             boolean external(){
+               return SystemClock.elapsedRealtime()<
+                 Encoder.externalUntil;
+          @@ -610,10 +621,7 @@
+                   if(wantMusic&&!endHandled&&music!=null&&
+                     !automation.running&&music.ended()){
+           
+          -          int total=duration();
+          -
+          -          if(total>0&&position()>=total-150)
+          -            onMusicEnded(music);
+          +          onMusicEnded(music);
+                   }
+                   float target=lowered()?duckPercent/100f:1f;
+                   envelope+=(target-envelope)*
+          PATCH093
+      - name: Guardar fuentes independientes
+        run: |
+          python3 - <<'PY2'
+          from pathlib import Path
+          import shutil, zipfile, hashlib
+          root=Path('export/DiciembreStudioPRO-0.9.3')
+          root.mkdir(parents=True,exist_ok=True)
+          for f in ('settings.gradle','gradle.properties','build.gradle'):
+              if Path(f).is_file(): shutil.copy2(f,root/f)
+          shutil.copytree('app',root/'app',ignore=shutil.ignore_patterns('build','.gradle','local.properties'),dirs_exist_ok=True)
+          (root/'README.md').write_text('# Diciembre Studio PRO 0.9.3\nJDK 17, Android SDK 35, Gradle 8.9.\nPaquete com.diciembre.studio.pro.v093.\nCompilar: gradle :app:assembleDebug\nFuentes pendientes de pruebas en Android.\n',encoding='utf-8')
+          files=sorted(p for p in root.rglob('*') if p.is_file())
+          manifest=root/'SHA256SUMS.txt'
+          manifest.write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+p.relative_to(root).as_posix()+'\n' for p in files),encoding='utf-8')
+          with zipfile.ZipFile('export/DiciembreStudioPRO-0.9.3-FUENTES.zip','w',zipfile.ZIP_DEFLATED) as z:
+              for p in files+[manifest]: z.write(p,Path(root.name)/p.relative_to(root))
+          PY2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DiciembreStudioPRO-093-FUENTES
+          path: export/DiciembreStudioPRO-0.9.3-FUENTES.zip
+          if-no-files-found: error
+          retention-days: 90
+      - name: Compilar Studio 0.9.3
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DiciembreStudioPRO-093-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

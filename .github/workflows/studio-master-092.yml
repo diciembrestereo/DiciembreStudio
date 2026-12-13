@@ -1,1 +1,104 @@
+name: Diciembre Studio PRO - Respaldo maestro 0.9.2
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  exportar:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Verificar dependencias y reconstruir fuentes originales
+        run: |
+          python3 - <<'PY'
+          import subprocess, textwrap
+          from pathlib import Path
+          w = Path('.github/workflows')
+          required = ['studio-pro.yml', 'studio-05.yml', 'studio-06.yml',
+                      'studio-07.yml', 'studio-08.yml', 'studio-09.yml',
+                      'studio-091.yml', 'studio-092.yml']
+          for f in required:
+              if not (w/f).is_file():
+                  raise SystemExit('Falta el workflow: '+f)
+          lines = (w/'studio-092.yml').read_text().splitlines()
+          a = next(i for i,l in enumerate(lines) if l.strip() == '- name: Recuperar Studio 0.9.1')
+          b = next(i for i,l in enumerate(lines) if l.strip() == '- name: Corregir ganancia PCM y crossfade')
+          c = next(i for i,l in enumerate(lines) if l.strip() == '- name: Compilar Studio 0.9.2')
+          for start,end in [(a,b),(b,c)]:
+              assert lines[start+1].strip() == 'run: |'
+              script = textwrap.dedent('\n'.join(lines[start+2:end]))+'\n'
+              subprocess.run(['bash','-e'],input=script,text=True,check=True)
+          root = Path('app/src/main/java/com/diciembre/pro')
+          expected = ['Studio','Main','Encoder','FloatingConsole','MusicLibrary',
+                      'AudioFx','RadioLink','Automation','PlaybackService','MusicDeck']
+          for cls in expected:
+              if not (root/(cls+'.java')).is_file():
+                  raise SystemExit('Falta código: '+cls)
+          gradle = Path('app/build.gradle').read_text()
+          for expected_text in ["versionName '0.9.2'", "versionCode 11", "applicationId 'com.diciembre.studio.pro.v092'"]:
+              if expected_text not in gradle:
+                  raise SystemExit('Identidad inesperada: '+expected_text)
+          PY
+      - name: Exportar proyecto Android independiente
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil, hashlib
+          out=Path('export/DiciembreStudioPRO-0.9.2')
+          out.mkdir(parents=True,exist_ok=True)
+          for name in ('settings.gradle','build.gradle','gradle.properties'):
+              p=Path(name)
+              if p.is_file(): shutil.copy2(p,out/name)
+          shutil.copytree('app',out/'app',ignore=shutil.ignore_patterns('build','.gradle','local.properties'),dirs_exist_ok=True)
+          (out/'README.md').write_text('''# Diciembre Studio PRO 0.9.2
+
+          Fuentes reconstruidas por los workflows originales, sin modificaciones funcionales.
+          Android Studio: abrir esta carpeta como proyecto Gradle.
+          Requisitos: JDK 17, Android SDK 35, Gradle 8.9.
+          Compilar: `gradle :app:assembleDebug` (o usar el Gradle Wrapper si está disponible).
+          Paquete: com.diciembre.studio.pro.v092.
+          No contiene el APK original ni credenciales configuradas en el dispositivo.
+          La exportación de fuentes no certifica que la compilación o las pruebas hayan tenido éxito.
+          ''',encoding='utf-8')
+          # Normalizar indentación del texto informativo.
+          p=out/'README.md'; p.write_text('\n'.join(x.strip() for x in p.read_text().splitlines())+'\n',encoding='utf-8')
+          PY
+          cd export/DiciembreStudioPRO-0.9.2
+          gradle wrapper --gradle-version 8.9 --distribution-type bin --no-daemon
+        continue-on-error: true
+      - name: Empaquetar respaldo y calcular SHA-256
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, zipfile
+          root=Path('export/DiciembreStudioPRO-0.9.2')
+          for p in [root/'settings.gradle',root/'app/build.gradle',root/'app/src/main/AndroidManifest.xml',root/'README.md']:
+              if not p.is_file(): raise SystemExit('Exportación incompleta: '+str(p))
+          files=sorted(p for p in root.rglob('*') if p.is_file() and not any(x in ('.gradle','build') for x in p.relative_to(root).parts))
+          manifest=root/'SHA256SUMS.txt'
+          manifest.write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+p.relative_to(root).as_posix()+'\n' for p in files),encoding='utf-8')
+          with zipfile.ZipFile('export/DiciembreStudioPRO-0.9.2-FUENTES.zip','w',zipfile.ZIP_DEFLATED) as z:
+              for p in files+[manifest]: z.write(p,Path(root.name)/p.relative_to(root))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DiciembreStudioPRO-092-FUENTES
+          path: export/DiciembreStudioPRO-0.9.2-FUENTES.zip
+          if-no-files-found: error
+          retention-days: 90
+      - name: Compilar proyecto independiente
+        working-directory: export/DiciembreStudioPRO-0.9.2
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DiciembreStudioPRO-092-APK-RECONSTRUIDO
+          path: export/DiciembreStudioPRO-0.9.2/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 

@@ -1,1 +1,2048 @@
+name: Diciembre Studio PRO PC 1.5.2
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-152.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar Studio PC 1.5.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference="Stop"
+
+          function Read-Part152($file,$start,$end) {
+            $lines=Get-Content $file -Encoding UTF8
+
+            $a=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $start
+              } | Select-Object -First 1
+
+            $b=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $end
+              } | Select-Object -First 1
+
+            if ($null -eq $a -or $null -eq $b) {
+              throw "Paso no encontrado: $start"
+            }
+
+            return (
+              $lines[($a+3)..($b-1)] |
+              ForEach-Object {
+                $_ -replace '^ {10}', ''
+              }
+            ) -join "`n"
+          }
+
+          $file=".github/workflows/studio-pc-151.yml"
+
+          $base=Read-Part152 $file `
+            "- name: Recuperar Studio PC 1.5" `
+            "- name: Preescucha y atajos profesionales"
+
+          & ([scriptblock]::Create($base))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $update=Read-Part152 $file `
+            "- name: Preescucha y atajos profesionales" `
+            "- name: Compilar Studio PC 1.5.1"
+
+          & ([scriptblock]::Create($update))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $installer=Get-Content `
+            instalador151.ps1 -Raw
+
+          $installer.Replace("1.5.1","1.5.2") |
+            Set-Content instalador152.ps1 -Encoding UTF8
+
+      - name: Hora tandas y detector de silencio
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import re
+
+          p=Path("pc/Program.cs")
+          s=p.read_text(encoding="utf-8-sig")
+
+          def rx(pattern,new):
+              global s
+
+              s,n=re.subn(
+                  pattern,lambda m:new,
+                  s,count=1
+              )
+
+              if n!=1:
+                  raise RuntimeError(
+                      "No encontrado: "+pattern
+                  )
+
+          # VERSION
+
+          rx(
+              r'DICIEMBRE STUDIO PRO PC 1\.5\.1',
+              "DICIEMBRE STUDIO PRO PC 1.5.2"
+          )
+
+          # MODELO DE TANDAS
+
+          rx(
+              r'public\s+class\s+Settings\b',
+              """
+              public sealed class V152Ad
+              {
+                  public string Id {get;set;}=
+                      Guid.NewGuid().ToString("N");
+
+                  public string Name {get;set;}=
+                      "Nueva tanda";
+
+                  public bool Enabled {get;set;}=true;
+
+                  public int Start {get;set;}=420;
+
+                  public int End {get;set;}=1380;
+
+                  public int Every {get;set;}=60;
+
+                  public int Days {get;set;}=127;
+
+                  public int Volume {get;set;}=100;
+
+                  public bool Shuffle {get;set;}=false;
+
+                  public List<string> Files
+                      {get;set;}=new();
+              }
+
+              public class Settings"""
+          )
+
+          # CONFIGURACION PERMANENTE
+
+          rx(
+              r'public\s+int\s+AirGain\b',
+              """
+              public bool V152Hour
+                  {get;set;}=false;
+
+              public int V152HourEvery
+                  {get;set;}=60;
+
+              public int V152HourVolume
+                  {get;set;}=100;
+
+              public string V152HourFolder
+                  {get;set;}="";
+
+              public string V152Zone
+                  {get;set;}="Colombia";
+
+              public bool V152Identification
+                  {get;set;}=true;
+
+              public bool V152UseAds
+                  {get;set;}=false;
+
+              public List<V152Ad> V152Ads
+                  {get;set;}=new();
+
+              public bool V152Emergency
+                  {get;set;}=false;
+
+              public string V152EmergencyFolder
+                  {get;set;}="";
+
+              public int V152SilenceSeconds
+                  {get;set;}=15;
+
+              public int AirGain"""
+          )
+
+          # VARIABLES DEL PROGRAMADOR
+
+          rx(
+              r'bool\s+durationBusy\s*=\s*false\s*;',
+              """
+              bool durationBusy=false;
+
+              const string V152HourCommand=
+                  "DICIEMBRE_CMD_HORA";
+
+              sealed class V152Job
+              {
+                  public string Id;
+                  public string Name;
+                  public bool Hour;
+                  public int Volume=100;
+
+                  public List<string> Files=new();
+              }
+
+              readonly List<V152Job>
+                  v152Pending=new();
+
+              readonly Queue<string>
+                  v152Clips=new();
+
+              readonly Dictionary<string,string>
+                  v152Slots=new();
+
+              readonly Dictionary<Button,bool>
+                  v152DisabledButtons=new();
+
+              Track v152Track;
+
+              Song v152Resume;
+
+              bool v152Busy;
+
+              int v152EventVolume=100;
+
+              long v152LastCheck=0;
+
+              long v152SilentSince=0;
+
+              long v152LastRecovery=0;
+
+              int v152EmergencyVersion=0;
+
+              List<string> v152EmergencyFiles=new();
+
+              Label v152Status;
+
+              Label v152ClockLabel;
+
+              Label v152EmergencyStatus;
+
+              Label v152HourFolderLabel;
+              """
+          )
+
+          # PESTANAS NUEVAS
+
+          rx(
+              r'V15BuildControls\s*\(\s*pro15\s*\)\s*;',
+              """
+              V15BuildControls(pro15);
+
+              var hour152=new TabPage("Hora");
+
+              var ads152=new TabPage("Tandas");
+
+              var protection152=new TabPage("Proteccion");
+
+              tabs.TabPages.Add(hour152);
+              tabs.TabPages.Add(ads152);
+              tabs.TabPages.Add(protection152);
+
+              V152BuildHour(hour152);
+
+              V152BuildAds(ads152);
+
+              V152BuildEmergency(protection152);
+
+              Shown+=(_,_)=>{
+                  _=V152ScanEmergency();
+              };
+              """
+          )
+
+          # DESACTIVAR CROSSFADE CUANDO HAY EVENTO
+
+          rx(
+              r'songs\.Count\s*==\s*0\s*\|\|\s*'
+              r'fade\.Value\s*==\s*0\s*\|\|\s*'
+              r'EndCommandPending\s*\(\s*\)',
+              """
+              songs.Count==0||
+              fade.Value==0||
+              V152BoundaryPending()||
+              EndCommandPending()"""
+          )
+
+          # PROTEGER EL CAMBIO DE CANCION
+
+          rx(
+              r'void\s+AdvanceMusic\s*\(\s*\)\s*\{',
+              """
+              void AdvanceMusic()
+              {
+                  if(v152Busy)return;
+
+                  if(V152TryBoundary())return;
+              """
+          )
+
+          m=re.search(
+              r'void\s+StartSong\s*\('
+              r'\s*Song\s+\w+\s*\)\s*\{',
+              s
+          )
+
+          if not m:
+              raise RuntimeError(
+                  "No encontrado StartSong"
+              )
+
+          s=s[:m.end()]+"""
+                  if(v152Busy)
+                  {
+                      notice=
+                          "Evento al aire: espera su final";
+
+                      return;
+                  }
+          """+s[m.end():]
+
+          # PROTEGER PUBLICIDAD ANTERIOR
+
+          rx(
+              r'void\s+Schedule\s*\(\s*\)\s*\{',
+              """
+              void Schedule()
+              {
+                  if(v152Busy||config.V152UseAds)
+                      return;
+              """
+          )
+
+          # PROTEGER SEPARADORES
+
+          rx(
+              r'bool\s+V142PlaySeparator\s*'
+              r'\(\s*bool\s+useIntro\s*\)\s*\{',
+              """
+              bool V142PlaySeparator(bool useIntro)
+              {
+                  if(v152Busy)return false;
+              """
+          )
+
+          rx(
+              r'void\s+V15PadAction\s*'
+              r'\(\s*Action\s+original\s*\)\s*\{',
+              """
+              void V15PadAction(Action original)
+              {
+                  if(v152Busy)return;
+              """
+          )
+
+          rx(
+              r'V142AutomationTick\s*\(\s*\)\s*;',
+              """
+              if(!v152Busy)
+                  V142AutomationTick();
+              """
+          )
+
+          # COMANDO HORA EN LA LISTA
+
+          rx(
+              r'return\s+path\s*==\s*V15StopCommand\s*'
+              r'\|\|\s*path\s*==\s*V15EndCommand\s*;',
+              """
+              return path==V15StopCommand||
+                  path==V15EndCommand||
+                  path==V152HourCommand;
+              """
+          )
+
+          rx(
+              r'string\s+V15SongTitle\s*'
+              r'\(\s*Song\s+song\s*\)\s*\{',
+              """
+              string V15SongTitle(Song song)
+              {
+                  if(song.Path==V152HourCommand)
+                      return "[COMANDO] HORA OFICIAL";
+              """
+          )
+
+          rx(
+              r'void\s+V15ExecuteCommand\s*'
+              r'\(\s*Song\s+command\s*\)\s*\{',
+              """
+              void V15ExecuteCommand(Song command)
+              {
+                  if(command!=null&&
+                      command.Path==V152HourCommand)
+                  {
+                      V152ExecuteHour(command);
+
+                      return;
+                  }
+              """
+          )
+
+          # DETENER EVENTOS AL DESCONECTAR
+
+          rx(
+              r'void\s+DisconnectRadio\s*\(\s*\)\s*\{',
+              """
+              void DisconnectRadio()
+              {
+                  v152Pending.Clear();
+
+                  if(v152Busy)
+                      V152Finish(false);
+              """
+          )
+
+          # RESPETAR STOP MANUAL
+
+          if re.search(
+              r'void\s+StopAll\s*\(\s*\)\s*\{',
+              s
+          ):
+              rx(
+                  r'void\s+StopAll\s*\(\s*\)\s*\{',
+                  """
+                  void StopAll()
+                  {
+                      v152Pending.Clear();
+
+                      if(v152Busy)
+                          V152Finish(false);
+                  """
+              )
+
+          else:
+              print(
+                  "AVISO: revisar STOP manual en pruebas"
+              )
+
+          # NUEVOS MODULOS
+
+          methods=r"""
+
+              FlowLayoutPanel V152Panel(TabPage page)
+              {
+                  var panel=Flow();
+
+                  panel.FlowDirection=
+                      FlowDirection.TopDown;
+
+                  panel.WrapContents=false;
+
+                  panel.AutoScroll=true;
+
+                  page.Controls.Add(panel);
+
+                  return panel;
+              }
+
+              NumericUpDown V152Number(
+                  Control parent,int min,int max,int value)
+              {
+                  var n=new NumericUpDown
+                  {
+                      Minimum=min,
+                      Maximum=max,
+
+                      Value=Math.Clamp(
+                          value,min,max),
+
+                      Width=110,
+
+                      ForeColor=Color.Black,
+
+                      BackColor=Color.White
+                  };
+
+                  parent.Controls.Add(n);
+
+                  return n;
+              }
+
+              CheckBox V152Check(
+                  Control parent,string text,bool value)
+              {
+                  var check=new CheckBox
+                  {
+                      Text=text,
+
+                      Checked=value,
+
+                      ForeColor=Color.White,
+
+                      Width=330,
+
+                      Height=27
+                  };
+
+                  parent.Controls.Add(check);
+
+                  return check;
+              }
+
+              string V152ChooseFolder(string previous)
+              {
+                  using var dlg=
+                      new FolderBrowserDialog();
+
+                  if(Directory.Exists(previous))
+                      dlg.SelectedPath=previous;
+
+                  return dlg.ShowDialog()==DialogResult.OK
+                      ?dlg.SelectedPath
+                      :previous;
+              }
+
+              DateTime V152Now()
+              {
+                  if(config.V152Zone=="Colombia")
+                      return DateTime.UtcNow.AddHours(-5);
+
+                  if(config.V152Zone=="Costa Rica")
+                      return DateTime.UtcNow.AddHours(-6);
+
+                  return DateTime.Now;
+              }
+
+              // HORA AUTOMATICA
+
+              void V152BuildHour(TabPage page)
+              {
+                  var p=V152Panel(page);
+
+                  var title=LabelFor(
+                      "HORA OFICIAL DICIEMBRE",14);
+
+                  title.ForeColor=gold;
+
+                  p.Controls.Add(title);
+
+                  v152ClockLabel=LabelFor(
+                      V152Now().ToString("HH:mm:ss"),22);
+
+                  v152ClockLabel.ForeColor=gold;
+
+                  p.Controls.Add(v152ClockLabel);
+
+                  var enabled=V152Check(
+                      p,"Hora automatica",
+                      config.V152Hour);
+
+                  var zone=new ComboBox
+                  {
+                      Width=260,
+
+                      DropDownStyle=
+                          ComboBoxStyle.DropDownList
+                  };
+
+                  zone.Items.AddRange(
+                      new object[]{
+                          "Colombia",
+                          "Costa Rica",
+                          "Computador"
+                      });
+
+                  zone.SelectedItem=config.V152Zone;
+
+                  if(zone.SelectedIndex<0)
+                      zone.SelectedIndex=0;
+
+                  p.Controls.Add(zone);
+
+                  p.Controls.Add(LabelFor(
+                      "Anunciar cada cuantos minutos"));
+
+                  var every=V152Number(
+                      p,1,60,config.V152HourEvery);
+
+                  v152HourFolderLabel=LabelFor(
+                      config.V152HourFolder);
+
+                  v152HourFolderLabel.MaximumSize=
+                      new Size(330,0);
+
+                  p.Controls.Add(v152HourFolderLabel);
+
+                  Btn(p,"CARPETA DE HORAS",()=>{
+                      config.V152HourFolder=
+                          V152ChooseFolder(
+                              config.V152HourFolder);
+
+                      v152HourFolderLabel.Text=
+                          config.V152HourFolder;
+
+                      Save();
+
+                  },blue,285);
+
+                  p.Controls.Add(LabelFor(
+                      "Volumen anuncio de hora"));
+
+                  var volume=V152Number(
+                      p,0,100,config.V152HourVolume);
+
+                  var identification=V152Check(
+                      p,"Incluir identificacion final",
+                      config.V152Identification);
+
+                  void Changed()
+                  {
+                      config.V152Hour=enabled.Checked;
+
+                      config.V152HourEvery=
+                          (int)every.Value;
+
+                      config.V152HourVolume=
+                          (int)volume.Value;
+
+                      config.V152Zone=
+                          zone.SelectedItem.ToString();
+
+                      config.V152Identification=
+                          identification.Checked;
+
+                      if(!enabled.Checked)
+                          v152Pending.RemoveAll(
+                              j=>j.Hour);
+
+                      Save();
+                  }
+
+                  enabled.CheckedChanged+=(_,_)=>Changed();
+
+                  every.ValueChanged+=(_,_)=>Changed();
+
+                  volume.ValueChanged+=(_,_)=>Changed();
+
+                  zone.SelectedIndexChanged+=(_,_)=>Changed();
+
+                  identification.CheckedChanged+=
+                      (_,_)=>Changed();
+
+                  Btn(p,"EMITIR HORA AL FINAL",()=>{
+                      V152QueueHour();
+                  },green,285);
+
+                  Btn(p,"+ COMANDO HORA EN LISTA",()=>{
+                      V15InsertCommand(
+                          V152HourCommand);
+                  },blue,285);
+
+                  Btn(p,"COMPROBAR ARCHIVOS",()=>{
+                      var files=V152HourFiles();
+
+                      MessageBox.Show(
+                          this,
+                          files.Count>0
+                          ?string.Join(
+                              Environment.NewLine,files)
+                          :"Faltan los audios de esta hora",
+                          "Archivos de hora");
+                  },blue,285);
+
+                  Btn(p,"CANCELAR EVENTO",()=>{
+                      v152Pending.Clear();
+
+                      if(v152Busy)
+                          V152Finish(true);
+                  },red,285);
+
+                  p.Controls.Add(LabelFor(
+                      "Siempre espera el final de la musica"));
+
+                  v152Status=LabelFor(
+                      "Sin eventos pendientes");
+
+                  v152Status.ForeColor=
+                      Color.MediumSpringGreen;
+
+                  v152Status.MaximumSize=
+                      new Size(330,0);
+
+                  p.Controls.Add(v152Status);
+              }
+
+              string V152FindAudio(
+                  string folder,string name)
+              {
+                  foreach(string ext in
+                      new[]{".wav",".mp3",".flac",".m4a"})
+                  {
+                      string path=Path.Combine(
+                          folder,name+ext);
+
+                      if(File.Exists(path))
+                          return path;
+                  }
+
+                  return null;
+              }
+
+              List<string> V152HourFiles()
+              {
+                  var result=new List<string>();
+
+                  string root=config.V152HourFolder;
+
+                  if(!Directory.Exists(root))
+                      return result;
+
+                  DateTime now=V152Now();
+
+                  string full=V152FindAudio(
+                      Path.Combine(root,"Completas"),
+                      now.ToString("HHmm"));
+
+                  if(full!=null)
+                  {
+                      result.Add(full);
+
+                      return result;
+                  }
+
+                  string hour=V152FindAudio(
+                      Path.Combine(root,"Horas"),
+                      now.ToString("HH"));
+
+                  string minute=V152FindAudio(
+                      Path.Combine(root,"Minutos"),
+                      now.ToString("mm"));
+
+                  if(hour==null||minute==null)
+                      return result;
+
+                  string entry=V152FindAudio(
+                      root,"Entrada");
+
+                  if(entry!=null)
+                      result.Add(entry);
+
+                  result.Add(hour);
+
+                  result.Add(minute);
+
+                  if(config.V152Identification)
+                  {
+                      string id=V152FindAudio(
+                          root,"Identificacion");
+
+                      if(id!=null)
+                          result.Add(id);
+                  }
+
+                  return result;
+              }
+
+              void V152QueueHour()
+              {
+                  V152Enqueue(new V152Job
+                  {
+                      Id="HORA",
+
+                      Name="Hora oficial",
+
+                      Hour=true,
+
+                      Volume=config.V152HourVolume
+                  });
+              }
+
+              // MULTIPLES TANDAS
+
+              string V152Time(int minute)
+              {
+                  minute=Math.Clamp(minute,0,1439);
+
+                  return (minute/60).ToString("00")+
+                      ":"+(minute%60).ToString("00");
+              }
+
+              bool V152ParseTime(
+                  string text,out int value)
+              {
+                  value=0;
+
+                  var parts=text.Trim().Split(':');
+
+                  if(parts.Length!=2||
+                      !int.TryParse(parts[0],out int h)||
+                      !int.TryParse(parts[1],out int m)||
+                      h<0||h>23||m<0||m>59)
+                      return false;
+
+                  value=h*60+m;
+
+                  return true;
+              }
+
+              void V152BuildAds(TabPage page)
+              {
+                  config.V152Ads??=new();
+
+                  var p=V152Panel(page);
+
+                  var title=LabelFor(
+                      "GESTOR DE TANDAS",14);
+
+                  title.ForeColor=gold;
+
+                  p.Controls.Add(title);
+
+                  var active=V152Check(
+                      p,"Usar programador de multiples tandas",
+                      config.V152UseAds);
+
+                  active.CheckedChanged+=(_,_)=>{
+                      config.V152UseAds=active.Checked;
+
+                      if(!active.Checked)
+                          v152Pending.RemoveAll(
+                              j=>!j.Hour);
+
+                      Save();
+                  };
+
+                  var groups=new ListBox
+                  {
+                      Width=310,
+
+                      Height=105,
+
+                      BackColor=Color.FromArgb(
+                          24,36,48),
+
+                      ForeColor=Color.White
+                  };
+
+                  p.Controls.Add(groups);
+
+                  var name=new TextBox
+                  {
+                      Width=285,
+
+                      ForeColor=Color.Black,
+
+                      BackColor=Color.White
+                  };
+
+                  p.Controls.Add(LabelFor("Nombre de tanda"));
+
+                  p.Controls.Add(name);
+
+                  var enabled=V152Check(
+                      p,"Tanda habilitada",true);
+
+                  p.Controls.Add(LabelFor(
+                      "Desde / hasta (HH:mm)"));
+
+                  var times=new FlowLayoutPanel
+                  {
+                      Width=300,
+
+                      Height=32,
+
+                      WrapContents=false
+                  };
+
+                  var start=new TextBox
+                  {
+                      Width=100,
+
+                      Text="07:00"
+                  };
+
+                  var end=new TextBox
+                  {
+                      Width=100,
+
+                      Text="23:00"
+                  };
+
+                  times.Controls.Add(start);
+
+                  times.Controls.Add(end);
+
+                  p.Controls.Add(times);
+
+                  p.Controls.Add(LabelFor(
+                      "Cada N minutos (0 = una vez)"));
+
+                  var every=V152Number(
+                      p,0,1440,60);
+
+                  var shuffle=V152Check(
+                      p,"Orden aleatorio",false);
+
+                  p.Controls.Add(LabelFor("Volumen"));
+
+                  var volume=V152Number(
+                      p,0,100,100);
+
+                  var days=new CheckedListBox
+                  {
+                      Width=220,
+
+                      Height=120,
+
+                      CheckOnClick=true,
+
+                      BackColor=Color.FromArgb(
+                          24,36,48),
+
+                      ForeColor=Color.White
+                  };
+
+                  days.Items.AddRange(
+                      new object[]{
+                          "Domingo","Lunes",
+                          "Martes","Miercoles",
+                          "Jueves","Viernes","Sabado"
+                      });
+
+                  p.Controls.Add(days);
+
+                  var spots=new ListBox
+                  {
+                      Width=310,
+
+                      Height=130,
+
+                      BackColor=Color.FromArgb(
+                          24,36,48),
+
+                      ForeColor=Color.White,
+
+                      AllowDrop=true
+                  };
+
+                  p.Controls.Add(LabelFor(
+                      "Cunas de la tanda seleccionada"));
+
+                  p.Controls.Add(spots);
+
+                  V152Ad Selected()
+                  {
+                      int i=groups.SelectedIndex;
+
+                      return i>=0&&
+                          i<config.V152Ads.Count
+                          ?config.V152Ads[i]:null;
+                  }
+
+                  void RefreshSpots()
+                  {
+                      spots.Items.Clear();
+
+                      var g=Selected();
+
+                      if(g==null)return;
+
+                      g.Files??=new();
+
+                      foreach(string file in g.Files)
+                          spots.Items.Add(
+                              Path.GetFileName(file));
+                  }
+
+                  void LoadEditor()
+                  {
+                      var g=Selected();
+
+                      if(g==null)
+                      {
+                          spots.Items.Clear();
+
+                          name.Text="";
+
+                          return;
+                      }
+
+                      name.Text=g.Name;
+
+                      enabled.Checked=g.Enabled;
+
+                      start.Text=V152Time(g.Start);
+
+                      end.Text=V152Time(g.End);
+
+                      every.Value=Math.Clamp(
+                          g.Every,0,1440);
+
+                      volume.Value=Math.Clamp(
+                          g.Volume,0,100);
+
+                      shuffle.Checked=g.Shuffle;
+
+                      for(int i=0;i<7;i++)
+                          days.SetItemChecked(
+                              i,(g.Days&(1<<i))!=0);
+
+                      RefreshSpots();
+                  }
+
+                  void RefreshGroups(int selected)
+                  {
+                      groups.Items.Clear();
+
+                      foreach(var g in config.V152Ads)
+                          groups.Items.Add(g.Name);
+
+                      if(groups.Items.Count>0)
+                          groups.SelectedIndex=Math.Clamp(
+                              selected,0,
+                              groups.Items.Count-1);
+
+                      LoadEditor();
+                  }
+
+                  bool SaveGroup()
+                  {
+                      var g=Selected();
+
+                      if(g==null)return false;
+
+                      if(!V152ParseTime(
+                          start.Text,out int from)||
+                          !V152ParseTime(
+                          end.Text,out int until))
+                      {
+                          MessageBox.Show(
+                              this,"Utiliza formato HH:mm");
+
+                          return false;
+                      }
+
+                      g.Name=string.IsNullOrWhiteSpace(
+                          name.Text)
+                          ?"Tanda publicitaria"
+                          :name.Text.Trim();
+
+                      g.Enabled=enabled.Checked;
+
+                      g.Start=from;
+
+                      g.End=until;
+
+                      g.Every=(int)every.Value;
+
+                      g.Volume=(int)volume.Value;
+
+                      g.Shuffle=shuffle.Checked;
+
+                      g.Days=0;
+
+                      for(int i=0;i<7;i++)
+                      {
+                          if(days.GetItemChecked(i))
+                              g.Days|=1<<i;
+                      }
+
+                      int selected=groups.SelectedIndex;
+
+                      RefreshGroups(selected);
+
+                      Save();
+
+                      return true;
+                  }
+
+                  groups.SelectedIndexChanged+=
+                      (_,_)=>LoadEditor();
+
+                  Btn(p,"+ NUEVA TANDA",()=>{
+                      config.V152Ads.Add(
+                          new V152Ad
+                          {
+                              Name="Tanda "+
+                                  (config.V152Ads.Count+1)
+                          });
+
+                      RefreshGroups(
+                          config.V152Ads.Count-1);
+
+                      Save();
+
+                  },green,285);
+
+                  Btn(p,"GUARDAR TANDA",()=>{
+                      SaveGroup();
+                  },green,285);
+
+                  Btn(p,"DUPLICAR TANDA",()=>{
+                      if(!SaveGroup())return;
+
+                      var g=Selected();
+
+                      config.V152Ads.Add(
+                          new V152Ad
+                          {
+                              Name=g.Name+" copia",
+
+                              Enabled=false,
+
+                              Start=g.Start,
+
+                              End=g.End,
+
+                              Every=g.Every,
+
+                              Days=g.Days,
+
+                              Volume=g.Volume,
+
+                              Shuffle=g.Shuffle,
+
+                              Files=new List<string>(
+                                  g.Files)
+                          });
+
+                      RefreshGroups(
+                          config.V152Ads.Count-1);
+
+                      Save();
+
+                  },blue,285);
+
+                  Btn(p,"ELIMINAR TANDA",()=>{
+                      var g=Selected();
+
+                      if(g==null)return;
+
+                      if(MessageBox.Show(
+                          this,
+                          "Eliminar la lista de publicidad?",
+                          "Eliminar tanda",
+                          MessageBoxButtons.YesNo)
+                          !=DialogResult.Yes)
+                          return;
+
+                      v152Pending.RemoveAll(
+                          j=>j.Id==g.Id);
+
+                      config.V152Ads.Remove(g);
+
+                      RefreshGroups(0);
+
+                      Save();
+
+                  },red,285);
+
+                  void AddFiles(string[] files)
+                  {
+                      var g=Selected();
+
+                      if(g==null)return;
+
+                      g.Files.AddRange(
+                          files.Where(f=>
+                              File.Exists(f)&&
+                              V142AudioFile(f)));
+
+                      RefreshSpots();
+
+                      Save();
+                  }
+
+                  Btn(p,"+ AGREGAR CUNAS",()=>{
+                      using var dlg=
+                          new OpenFileDialog
+                          {
+                              Multiselect=true,
+
+                              Filter=
+                                  "Audio|*.mp3;*.wav;*.m4a;"+
+                                  "*.flac;*.ogg;*.opus;*.aac"
+                          };
+
+                      if(dlg.ShowDialog()==DialogResult.OK)
+                          AddFiles(dlg.FileNames);
+
+                  },blue,285);
+
+                  spots.DragEnter+=(_,e)=>{
+                      e.Effect=e.Data!=null&&
+                          e.Data.GetDataPresent(
+                              DataFormats.FileDrop)
+                          ?DragDropEffects.Copy
+                          :DragDropEffects.None;
+                  };
+
+                  spots.DragDrop+=(_,e)=>{
+                      if(e.Data?.GetData(
+                          DataFormats.FileDrop)
+                          is string[] files)
+                          AddFiles(files);
+                  };
+
+                  void MoveSpot(int direction)
+                  {
+                      var g=Selected();
+
+                      int i=spots.SelectedIndex;
+
+                      if(g==null||i<0||
+                          i+direction<0||
+                          i+direction>=g.Files.Count)
+                          return;
+
+                      string file=g.Files[i];
+
+                      g.Files.RemoveAt(i);
+
+                      g.Files.Insert(
+                          i+direction,file);
+
+                      RefreshSpots();
+
+                      spots.SelectedIndex=
+                          i+direction;
+
+                      Save();
+                  }
+
+                  Btn(p,"SUBIR CUNA",()=>{
+                      MoveSpot(-1);
+                  },blue,285);
+
+                  Btn(p,"BAJAR CUNA",()=>{
+                      MoveSpot(1);
+                  },blue,285);
+
+                  Btn(p,"QUITAR CUNA",()=>{
+                      var g=Selected();
+
+                      int i=spots.SelectedIndex;
+
+                      if(g==null||i<0)return;
+
+                      g.Files.RemoveAt(i);
+
+                      RefreshSpots();
+
+                      Save();
+
+                  },red,285);
+
+                  Btn(p,"EMITIR TANDA AL FINAL",()=>{
+                      if(!SaveGroup())return;
+
+                      V152QueueAd(Selected());
+
+                  },green,285);
+
+                  RefreshGroups(0);
+              }
+
+              void V152QueueAd(V152Ad group)
+              {
+                  if(group==null||
+                      group.Files==null||
+                      group.Files.Count==0)
+                      return;
+
+                  var files=group.Files
+                      .Where(File.Exists).ToList();
+
+                  if(group.Shuffle)
+                  {
+                      for(int i=files.Count-1;i>0;i--)
+                      {
+                          int j=Random.Shared.Next(i+1);
+
+                          (files[i],files[j])=
+                              (files[j],files[i]);
+                      }
+                  }
+
+                  V152Enqueue(new V152Job
+                  {
+                      Id=group.Id,
+
+                      Name=group.Name,
+
+                      Files=files,
+
+                      Volume=group.Volume
+                  });
+              }
+
+              // COLA DE EVENTOS
+
+              void V152SetStatus(string text)
+              {
+                  if(v152Status!=null&&
+                      v152Status.Text!=text)
+                      v152Status.Text=text;
+              }
+
+              void V152Enqueue(V152Job job)
+              {
+                  if(job==null||
+                      v152Pending.Count>=30||
+                      v152Pending.Any(
+                          j=>j.Id==job.Id))
+                      return;
+
+                  v152Pending.Add(job);
+
+                  V152SetStatus(
+                      "Pendiente: "+job.Name+
+                      " | Eventos: "+v152Pending.Count);
+              }
+
+              bool V152NewSlot(
+                  string id,DateTime now)
+              {
+                  string slot=
+                      now.ToString("yyyyMMddHHmm");
+
+                  if(v152Slots.TryGetValue(
+                      id,out string old)&&old==slot)
+                      return false;
+
+                  v152Slots[id]=slot;
+
+                  return true;
+              }
+
+              void V152ScheduleEvents()
+              {
+                  DateTime now=V152Now();
+
+                  if(v152ClockLabel!=null)
+                  {
+                      string clock=
+                          now.ToString("HH:mm:ss");
+
+                      if(v152ClockLabel.Text!=clock)
+                          v152ClockLabel.Text=clock;
+                  }
+
+                  if(current==null&&
+                      !adRunning&&!v152Busy)
+                      return;
+
+                  int minute=now.Hour*60+now.Minute;
+
+                  if(config.V152Hour&&
+                      minute%Math.Clamp(
+                          config.V152HourEvery,1,60)==0&&
+                      V152NewSlot("HORA",now))
+                  {
+                      V152QueueHour();
+                  }
+
+                  if(!config.V152UseAds||
+                      config.V152Ads==null)
+                      return;
+
+                  foreach(var group in config.V152Ads)
+                  {
+                      if(!group.Enabled)continue;
+
+                      int from=Math.Clamp(
+                          group.Start,0,1439);
+
+                      int until=Math.Clamp(
+                          group.End,0,1439);
+
+                      int elapsed=(minute-from+1440)%1440;
+
+                      int window=(until-from+1440)%1440;
+
+                      if(elapsed>window)
+                          continue;
+
+                      DateTime day=
+                          minute<from
+                          ?now.AddDays(-1)
+                          :now;
+
+                      if((group.Days&
+                          (1<<(int)day.DayOfWeek))==0)
+                          continue;
+
+                      bool due=group.Every<=0
+                          ?elapsed==0
+                          :elapsed%group.Every==0;
+
+                      if(due&&
+                          V152NewSlot(group.Id,now))
+                          V152QueueAd(group);
+                  }
+              }
+
+              bool V152BoundaryPending()
+              {
+                  return v152Busy||
+                      v152Pending.Count>0;
+              }
+
+              bool V152OtherAudio()
+              {
+                  if(adRunning||
+                      v142SepTrack!=null||
+                      WhatsAppAudio())
+                      return true;
+
+                  lock(audio.Sync)
+                  {
+                      return V15TrackSnapshot()
+                          .Any(t=>
+                              !object.ReferenceEquals(
+                                  t,current)&&
+                              !object.ReferenceEquals(
+                                  t,next)&&
+                              !object.ReferenceEquals(
+                                  t,v152Track)&&
+                              !t.Ended);
+                  }
+              }
+
+              bool V152TryBoundary()
+              {
+                  if(v152Busy||
+                      v152Pending.Count==0||
+                      current==null||
+                      !current.Ended||
+                      next!=null||
+                      paused||
+                      EndCommandPending()||
+                      V152OtherAudio())
+                      return false;
+
+                  Song resume=Successor();
+
+                  if(V15IsCommand(resume))
+                      return false;
+
+                  while(v152Pending.Count>0)
+                  {
+                      int index=v152Pending.FindIndex(
+                          j=>j.Hour);
+
+                      if(index<0)index=0;
+
+                      var job=v152Pending[index];
+
+                      v152Pending.RemoveAt(index);
+
+                      if(V152Begin(job,resume))
+                          return true;
+                  }
+
+                  return false;
+              }
+
+              void V152ExecuteHour(Song command)
+              {
+                  if(v152Busy||
+                      adRunning||
+                      paused||
+                      next!=null||
+                      V152OtherAudio())
+                      return;
+
+                  if(current!=null&&!current.Ended)
+                  {
+                      notice=
+                          "La hora espera el final de la cancion";
+
+                      return;
+                  }
+
+                  int index=songs.IndexOf(command);
+
+                  Song resume=index>=0&&
+                      index+1<songs.Count
+                      ?songs[index+1]:null;
+
+                  v152Pending.RemoveAll(j=>j.Hour);
+
+                  var job=new V152Job
+                  {
+                      Id="HORA",
+
+                      Name="Hora oficial",
+
+                      Hour=true,
+
+                      Volume=config.V152HourVolume
+                  };
+
+                  if(!V152Begin(job,resume))
+                  {
+                      if(resume!=null)
+                          StartSong(resume);
+                  }
+              }
+
+              bool V152Begin(
+                  V152Job job,Song resume)
+              {
+                  var files=job.Hour
+                      ?V152HourFiles()
+                      :job.Files.Where(File.Exists)
+                          .ToList();
+
+                  if(files.Count==0)
+                  {
+                      V152SetStatus(
+                          "Evento omitido: faltan archivos");
+
+                      return false;
+                  }
+
+                  v152Resume=resume;
+
+                  v152EventVolume=Math.Clamp(
+                      job.Volume,0,100);
+
+                  v152Clips.Clear();
+
+                  foreach(string file in files)
+                      v152Clips.Enqueue(file);
+
+                  lock(audio.Sync)
+                  {
+                      if(current!=null)
+                          audio.Remove(current);
+
+                      if(next!=null)
+                          audio.Remove(next);
+
+                      current=null;
+
+                      next=null;
+
+                      currentSong=null;
+
+                      nextSong=null;
+                  }
+
+                  v152Busy=true;
+
+                  V152LockButtons(true);
+
+                  V152SetStatus(
+                      "AL AIRE: "+job.Name);
+
+                  V152PlayNextClip();
+
+                  return true;
+              }
+
+              void V152LockButtons(bool locked)
+              {
+                  if(locked)
+                  {
+                      v152DisabledButtons.Clear();
+
+                      foreach(var button in
+                          V15Buttons(this))
+                      {
+                          string text=button.Text;
+
+                          if(text=="TANDA AHORA"||
+                              text=="EMITIR TANDA"||
+                              text=="EMITIR SEPARADOR AHORA")
+                          {
+                              v152DisabledButtons[button]=
+                                  button.Enabled;
+
+                              button.Enabled=false;
+                          }
+                      }
+                  }
+                  else
+                  {
+                      foreach(var pair in
+                          v152DisabledButtons)
+                      {
+                          if(!pair.Key.IsDisposed)
+                              pair.Key.Enabled=pair.Value;
+                      }
+
+                      v152DisabledButtons.Clear();
+                  }
+              }
+
+              void V152PlayNextClip()
+              {
+                  while(v152Clips.Count>0)
+                  {
+                      string file=v152Clips.Dequeue();
+
+                      try
+                      {
+                          lock(audio.Sync)
+                          {
+                              v152Track=
+                                  V142CreateSeparator(file);
+
+                              v152Track.Gain=
+                                  v152EventVolume/100f;
+
+                              v152Track.ActualGain=
+                                  v152Track.Gain;
+                          }
+
+                          V152SetStatus(
+                              "EVENTO: "+
+                              Path.GetFileName(file));
+
+                          return;
+                      }
+                      catch(Exception ex)
+                      {
+                          V152SetStatus(
+                              "Audio omitido: "+
+                              ex.GetBaseException().Message);
+                      }
+                  }
+
+                  V152Finish(true);
+              }
+
+              void V152Finish(bool resumeMusic)
+              {
+                  Song resume=v152Resume;
+
+                  v152Resume=null;
+
+                  v152Clips.Clear();
+
+                  lock(audio.Sync)
+                  {
+                      if(v152Track!=null)
+                      {
+                          try
+                          {
+                              audio.Remove(v152Track);
+                          }
+                          catch{}
+
+                          v152Track=null;
+                      }
+                  }
+
+                  v152Busy=false;
+
+                  V152LockButtons(false);
+
+                  V152SetStatus(
+                      "Evento finalizado");
+
+                  if(resumeMusic&&
+                      resume!=null&&
+                      songs.Contains(resume)&&
+                      !closing)
+                  {
+                      StartSong(resume);
+                  }
+              }
+
+              // DETECTOR DE SILENCIO
+
+              void V152BuildEmergency(TabPage page)
+              {
+                  var p=V152Panel(page);
+
+                  var title=LabelFor(
+                      "PROTECCION CONTRA SILENCIOS",14);
+
+                  title.ForeColor=gold;
+
+                  p.Controls.Add(title);
+
+                  var active=V152Check(
+                      p,"Activar recuperacion musical",
+                      config.V152Emergency);
+
+                  p.Controls.Add(LabelFor(
+                      "Segundos de silencio permitidos"));
+
+                  var delay=V152Number(
+                      p,5,120,
+                      config.V152SilenceSeconds);
+
+                  var folder=LabelFor(
+                      config.V152EmergencyFolder);
+
+                  folder.MaximumSize=
+                      new Size(330,0);
+
+                  p.Controls.Add(folder);
+
+                  Btn(p,"CARPETA DE EMERGENCIA",()=>{
+                      config.V152EmergencyFolder=
+                          V152ChooseFolder(
+                              config.V152EmergencyFolder);
+
+                      folder.Text=
+                          config.V152EmergencyFolder;
+
+                      Save();
+
+                      _=V152ScanEmergency();
+
+                  },blue,285);
+
+                  active.CheckedChanged+=(_,_)=>{
+                      config.V152Emergency=
+                          active.Checked;
+
+                      v152SilentSince=0;
+
+                      Save();
+                  };
+
+                  delay.ValueChanged+=(_,_)=>{
+                      config.V152SilenceSeconds=
+                          (int)delay.Value;
+
+                      v152SilentSince=0;
+
+                      Save();
+                  };
+
+                  v152EmergencyStatus=LabelFor(
+                      "Proteccion en espera");
+
+                  v152EmergencyStatus.MaximumSize=
+                      new Size(330,0);
+
+                  v152EmergencyStatus.ForeColor=
+                      Color.LightGreen;
+
+                  p.Controls.Add(v152EmergencyStatus);
+
+                  p.Controls.Add(LabelFor(
+                      "No se activa durante STOP o FIN STREAM"));
+
+                  p.Controls.Add(LabelFor(
+                      "No modifica la ganancia del audio"));
+              }
+
+              async Task V152ScanEmergency()
+              {
+                  int version=Interlocked.Increment(
+                      ref v152EmergencyVersion);
+
+                  string folder=
+                      config.V152EmergencyFolder;
+
+                  v152EmergencyFiles=new();
+
+                  if(!Directory.Exists(folder))
+                      return;
+
+                  try
+                  {
+                      var files=await Task.Run(()=>{
+                          return Directory
+                              .EnumerateFiles(folder)
+                              .Where(V142AudioFile)
+                              .Take(500)
+                              .ToList();
+                      });
+
+                      if(closing||
+                          version!=v152EmergencyVersion)
+                          return;
+
+                      v152EmergencyFiles=files;
+
+                      v152EmergencyStatus.Text=
+                          files.Count+
+                          " canciones de emergencia";
+                  }
+                  catch(Exception ex)
+                  {
+                      if(!closing)
+                          v152EmergencyStatus.Text=
+                              ex.Message;
+                  }
+              }
+
+              void V152EmergencyTick()
+              {
+                  if(!config.V152Emergency||
+                      !radio.Active||
+                      current==null||
+                      current.Ended||
+                      paused||
+                      adRunning||
+                      v152Busy||
+                      endAfterPlaylist||
+                      songs.Count==0||
+                      V15IsCommand(Successor())||
+                      WhatsAppAudio())
+                  {
+                      v152SilentSince=0;
+
+                      return;
+                  }
+
+                  float input=radio.Signal;
+
+                  float local=audio.Peak;
+
+                  const float limit=0.0032f;
+
+                  long now=Environment.TickCount64;
+
+                  if(input>=limit)
+                  {
+                      v152SilentSince=0;
+
+                      if(v152EmergencyStatus.Text!=
+                          "Senal de entrada normal")
+                      {
+                          v152EmergencyStatus.Text=
+                              "Senal de entrada normal";
+                      }
+
+                      return;
+                  }
+
+                  if(v152SilentSince==0)
+                      v152SilentSince=now;
+
+                  int seconds=(int)(
+                      (now-v152SilentSince)/1000);
+
+                  if(seconds<Math.Clamp(
+                      config.V152SilenceSeconds,5,120))
+                  {
+                      v152EmergencyStatus.Text=
+                          "Silencio: "+seconds+" s";
+
+                      return;
+                  }
+
+                  if(local>=limit)
+                  {
+                      v152EmergencyStatus.Text=
+                          "Hay musica local: revisar B1 o entrada";
+
+                      return;
+                  }
+
+                  if(V152OtherAudio())
+                      return;
+
+                  if(v152LastRecovery!=0&&
+                      now-v152LastRecovery<60000)
+                      return;
+
+                  var files=v152EmergencyFiles
+                      .Where(f=>
+                          File.Exists(f)&&
+                          (currentSong==null||
+                           f!=currentSong.Path))
+                      .ToList();
+
+                  if(files.Count==0)
+                  {
+                      v152EmergencyStatus.Text=
+                          "Sin musica de emergencia disponible";
+
+                      return;
+                  }
+
+                  string path=files[
+                      Random.Shared.Next(files.Count)];
+
+                  var song=new Song(path);
+
+                  int index=songs.IndexOf(currentSong);
+
+                  lock(audio.Sync)
+                  {
+                      songs.Insert(
+                          Math.Clamp(
+                              index+1,0,songs.Count),
+                          song);
+                  }
+
+                  v152SilentSince=0;
+
+                  v152LastRecovery=now;
+
+                  RefreshLists();
+
+                  Save();
+
+                  StartSong(song);
+
+                  v152EmergencyStatus.Text=
+                      "Recuperacion musical ejecutada";
+              }
+
+              // TEMPORIZADOR LIGERO
+
+              void V152Tick()
+              {
+                  long now=Environment.TickCount64;
+
+                  if(now-v152LastCheck>=1000)
+                  {
+                      v152LastCheck=now;
+
+                      V152ScheduleEvents();
+
+                      V152EmergencyTick();
+                  }
+
+                  if(v152Busy)
+                  {
+                      if(adRunning)
+                      {
+                          V152Finish(false);
+
+                          return;
+                      }
+
+                      if(WhatsAppAudio())
+                      {
+                          V152Finish(true);
+
+                          return;
+                      }
+
+                      if(v152Track==null||
+                          v152Track.Ended)
+                      {
+                          lock(audio.Sync)
+                          {
+                              if(v152Track!=null)
+                              {
+                                  audio.Remove(v152Track);
+
+                                  v152Track=null;
+                              }
+                          }
+
+                          V152PlayNextClip();
+                      }
+
+                      return;
+                  }
+
+                  V152TryBoundary();
+              }
+
+              void TickStudio()
+              {
+                  if(!closing)
+                  {
+                      try
+                      {
+                          V152Tick();
+                      }
+                      catch(Exception ex)
+                      {
+                          V152SetStatus(
+                              ex.GetBaseException().Message);
+
+                          if(v152Busy)
+                              V152Finish(true);
+                      }
+                  }
+
+                  TickStudio152Base();
+              }
+
+              void TickStudio152Base()
+          """
+
+          rx(
+              r'void\s+TickStudio\s*\(\s*\)',
+              methods
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          # VERSION DEL PROYECTO
+
+          p=Path("pc/DiciembreStudio.csproj")
+
+          s=p.read_text(encoding="utf-8-sig")
+
+          s=s.replace(
+              "<Version>1.5.1</Version>",
+              "<Version>1.5.2</Version>"
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          print("Studio PC 1.5.2 preparado")
+          '@ | Set-Content patch_pc152.py -Encoding UTF8
+
+          python patch_pc152.py
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Compilar Studio PC 1.5.2
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o "$PWD/publish"
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Crear instalador PC 1.5.2
+        shell: pwsh
+        run: |
+          & ./instalador152.ps1
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.5.2
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.5.2
+          path: publish/
+          if-no-files-found: error
 

@@ -1,1 +1,1895 @@
+name: Diciembre Studio PRO PC 1.6.0
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-160.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar Studio PC 1.5.5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference="Stop"
+
+          function Read-Part160($file,$start,$end) {
+            $lines=Get-Content $file -Encoding UTF8
+
+            $a=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $start
+              } | Select-Object -First 1
+
+            $b=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $end
+              } | Select-Object -First 1
+
+            if ($null -eq $a -or $null -eq $b) {
+              throw "Paso no encontrado: $start"
+            }
+
+            return (
+              $lines[($a+3)..($b-1)] |
+              ForEach-Object {
+                $_ -replace '^ {10}', ''
+              }
+            ) -join "`n"
+          }
+
+          $file=".github/workflows/studio-pc-155.yml"
+
+          $base=Read-Part160 $file `
+            "- name: Recuperar Studio PC 1.5.4.1" `
+            "- name: Edicion rapida y menus profesionales"
+
+          & ([scriptblock]::Create($base))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $update=Read-Part160 $file `
+            "- name: Edicion rapida y menus profesionales" `
+            "- name: Compilar Studio PC 1.5.5"
+
+          & ([scriptblock]::Create($update))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          (Get-Content instalador155.ps1 -Raw).
+            Replace("1.5.5","1.6.0") |
+            Set-Content instalador160.ps1 -Encoding UTF8
+
+      - name: Instalar lector de etiquetas musicales
+        shell: pwsh
+        run: |
+          dotnet add pc/DiciembreStudio.csproj package `
+            TagLibSharp --version 2.3.0
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Generador musical inteligente
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import re
+
+          p=Path("pc/Program.cs")
+          s=p.read_text(encoding="utf-8-sig")
+
+          def rx(pattern,new):
+              global s
+
+              s,n=re.subn(
+                  pattern,lambda m:new,s,count=1
+              )
+
+              if n!=1:
+                  raise RuntimeError(
+                      "No encontrado: "+pattern
+                  )
+
+          rx(
+              r'DICIEMBRE STUDIO PRO PC 1\.5\.5',
+              "DICIEMBRE STUDIO PRO PC 1.6.0"
+          )
+
+          rx(
+              r'\bV155Install\s*\(\s*\)\s*;',
+              """
+              V155Install();
+              V160Install();
+              """
+          )
+
+          methods=r"""
+
+              // DICIEMBRE STUDIO PRO 1.6.0
+              // GENERADOR MUSICAL INTELIGENTE
+              // NO MODIFICA EL MOTOR DE AUDIO
+
+              public sealed class V160Row
+              {
+                  public string Genre {get;set;}="";
+                  public string Folder {get;set;}="";
+                  public int Weight {get;set;}
+              }
+
+              public sealed class V160Profile
+              {
+                  public int Mode {get;set;}
+                  public int Minutes {get;set;}=360;
+                  public int ArtistGap {get;set;}=45;
+                  public int SongGap {get;set;}=240;
+                  public bool Unique {get;set;}=true;
+
+                  public List<V160Row> Rows
+                      {get;set;}=new();
+
+                  public string[] Artists
+                      {get;set;}=Array.Empty<string>();
+              }
+
+              public sealed class V160Meta
+              {
+                  public long Size {get;set;}
+                  public long Modified {get;set;}
+
+                  public string Title
+                      {get;set;}="";
+
+                  public string[] Artists
+                      {get;set;}=Array.Empty<string>();
+
+                  public string Genre
+                      {get;set;}="";
+
+                  public double Seconds
+                      {get;set;}
+              }
+
+              sealed class V160Track
+              {
+                  public string Path="";
+                  public string Genre="";
+                  public V160Meta Meta;
+              }
+
+              sealed class V160Library
+              {
+                  public List<V160Track> Tracks=new();
+                  public int Skipped;
+                  public int Duplicates;
+                  public int Unknown;
+                  public string Warning="";
+              }
+
+              sealed class V160Result
+              {
+                  public List<V160Track> Tracks=new();
+
+                  public Dictionary<string,int> Counts=
+                      new(StringComparer.OrdinalIgnoreCase);
+
+                  public double Seconds;
+
+                  public bool Complete;
+              }
+
+              Form v160Window;
+              bool v160Installed;
+
+              string V160Directory()
+              {
+                  string dir=System.IO.Path.Combine(
+                      Environment.GetFolderPath(
+                          Environment.SpecialFolder
+                              .LocalApplicationData),
+                      "DiciembreStudio",
+                      "Programador");
+
+                  Directory.CreateDirectory(dir);
+
+                  return dir;
+              }
+
+              string V160CachePath()
+              {
+                  return System.IO.Path.Combine(
+                      V160Directory(),
+                      "biblioteca.json");
+              }
+
+              string V160LastProfile()
+              {
+                  return System.IO.Path.Combine(
+                      V160Directory(),
+                      "ultimo-perfil.json");
+              }
+
+              void V160WriteJson<T>(
+                  string file,T data)
+              {
+                  string json=
+                      System.Text.Json.JsonSerializer
+                          .Serialize(data);
+
+                  string temp=file+".tmp";
+
+                  File.WriteAllText(temp,json);
+
+                  File.Move(temp,file,true);
+              }
+
+              string V160Key(string text)
+              {
+                  if(string.IsNullOrWhiteSpace(text))
+                      return "";
+
+                  string normalized=text.Normalize(
+                      System.Text.NormalizationForm.FormD);
+
+                  var chars=normalized.Where(c=>
+                      System.Globalization.CharUnicodeInfo
+                          .GetUnicodeCategory(c)
+                      !=System.Globalization.UnicodeCategory
+                          .NonSpacingMark);
+
+                  return new string(chars.ToArray())
+                      .Trim().ToLowerInvariant();
+              }
+
+              string[] V160Artists(V160Track track)
+              {
+                  var artists=track.Meta.Artists;
+
+                  if(artists==null||artists.Length==0)
+                      return new[]{"Sin artista"};
+
+                  return artists;
+              }
+
+              string V160SongKey(V160Track track)
+              {
+                  if(track.Meta.Artists==null
+                      ||track.Meta.Artists.Length==0
+                      ||string.IsNullOrWhiteSpace(
+                          track.Meta.Title))
+                  {
+                      return track.Path.ToLowerInvariant();
+                  }
+
+                  string artists=string.Join("|",
+                      track.Meta.Artists
+                          .Select(V160Key)
+                          .OrderBy(x=>x));
+
+                  return artists+"|"+
+                      V160Key(track.Meta.Title);
+              }
+
+              // PERFIL INICIAL
+
+              V160Profile V160Defaults()
+              {
+                  return new V160Profile
+                  {
+                      Rows=new List<V160Row>
+                      {
+                          new V160Row
+                          {
+                              Genre="Parrandera",
+                              Weight=40
+                          },
+                          new V160Row
+                          {
+                              Genre="Tropical",
+                              Weight=30
+                          },
+                          new V160Row
+                          {
+                              Genre="Vallenato",
+                              Weight=15
+                          },
+                          new V160Row
+                          {
+                              Genre="Viejoteca",
+                              Weight=10
+                          },
+                          new V160Row
+                          {
+                              Genre="Villancicos",
+                              Weight=5
+                          },
+                          new V160Row
+                          {
+                              Genre="Crossover",
+                              Weight=0
+                          }
+                      }
+                  };
+              }
+
+              // LECTURA DE ETIQUETAS
+              // LOS ARCHIVOS MUSICALES NO SE MODIFICAN
+
+              V160Meta V160ReadMeta(string path)
+              {
+                  var info=new FileInfo(path);
+
+                  using var file=TagLib.File.Create(path);
+
+                  var performers=file.Tag.Performers
+                      ??Array.Empty<string>();
+
+                  if(performers.Length==0)
+                  {
+                      performers=file.Tag.AlbumArtists
+                          ??Array.Empty<string>();
+                  }
+
+                  return new V160Meta
+                  {
+                      Size=info.Length,
+
+                      Modified=
+                          info.LastWriteTimeUtc.Ticks,
+
+                      Title=file.Tag.Title??"",
+
+                      Artists=performers
+                          .Where(x=>
+                              !string.IsNullOrWhiteSpace(x))
+                          .Select(x=>x.Trim())
+                          .Distinct(
+                              StringComparer.OrdinalIgnoreCase)
+                          .ToArray(),
+
+                      Genre=file.Tag.FirstGenre??"",
+
+                      Seconds=file.Properties
+                          .Duration.TotalSeconds
+                  };
+              }
+
+              // ANALISIS DE CARPETAS EN SEGUNDO HILO
+
+              V160Library V160Scan(
+                  List<V160Row> rows,
+                  IProgress<string> progress,
+                  System.Threading.CancellationToken token)
+              {
+                  var library=new V160Library();
+
+                  var cache=
+                      new Dictionary<string,V160Meta>(
+                          StringComparer.OrdinalIgnoreCase);
+
+                  try
+                  {
+                      string file=V160CachePath();
+
+                      if(File.Exists(file))
+                      {
+                          var saved=
+                              System.Text.Json.JsonSerializer
+                              .Deserialize<
+                                  Dictionary<string,V160Meta>>(
+                                  File.ReadAllText(file));
+
+                          if(saved!=null)
+                          {
+                              foreach(var item in saved)
+                                  cache[item.Key]=item.Value;
+                          }
+                      }
+                  }
+                  catch{}
+
+                  var seen=new HashSet<string>(
+                      StringComparer.OrdinalIgnoreCase);
+
+                  var extensions=new HashSet<string>(
+                      StringComparer.OrdinalIgnoreCase)
+                  {
+                      ".mp3",".wav",".ogg",".opus",
+                      ".flac",".m4a",".aac",".wma",
+                      ".aiff"
+                  };
+
+                  int scanned=0;
+
+                  foreach(var row in rows)
+                  {
+                      token.ThrowIfCancellationRequested();
+
+                      if(string.IsNullOrWhiteSpace(row.Folder))
+                          continue;
+
+                      var options=new EnumerationOptions
+                      {
+                          RecurseSubdirectories=true,
+                          IgnoreInaccessible=true,
+                          AttributesToSkip=
+                              FileAttributes.ReparsePoint
+                      };
+
+                      try
+                      {
+                          foreach(string raw in
+                              Directory.EnumerateFiles(
+                                  row.Folder,"*",options))
+                          {
+                              token.ThrowIfCancellationRequested();
+
+                              if(!extensions.Contains(
+                                  System.IO.Path
+                                      .GetExtension(raw)))
+                                  continue;
+
+                              string path=System.IO.Path
+                                  .GetFullPath(raw);
+
+                              if(!seen.Add(path))
+                              {
+                                  library.Duplicates++;
+                                  continue;
+                              }
+
+                              scanned++;
+
+                              if(scanned%50==0)
+                              {
+                                  progress.Report(
+                                      "Analizando "+row.Genre+
+                                      " | "+scanned+" archivos");
+                              }
+
+                              try
+                              {
+                                  var info=new FileInfo(path);
+
+                                  V160Meta meta;
+
+                                  if(!cache.TryGetValue(
+                                      path,out meta)
+                                      ||meta==null
+                                      ||meta.Size!=info.Length
+                                      ||meta.Modified!=
+                                          info.LastWriteTimeUtc
+                                              .Ticks)
+                                  {
+                                      meta=V160ReadMeta(path);
+
+                                      cache[path]=meta;
+                                  }
+
+                                  if(!double.IsFinite(
+                                      meta.Seconds)
+                                      ||meta.Seconds<=0)
+                                  {
+                                      library.Skipped++;
+                                      continue;
+                                  }
+
+                                  if(meta.Artists==null
+                                      ||meta.Artists.Length==0)
+                                      library.Unknown++;
+
+                                  library.Tracks.Add(
+                                      new V160Track
+                                      {
+                                          Path=path,
+                                          Genre=row.Genre,
+                                          Meta=meta
+                                      });
+                              }
+                              catch
+                              {
+                                  library.Skipped++;
+                              }
+                          }
+                      }
+                      catch(OperationCanceledException)
+                      {
+                          throw;
+                      }
+                      catch(Exception ex)
+                      {
+                          library.Warning+=row.Genre+
+                              ": "+ex.Message+"\n";
+                      }
+                  }
+
+                  token.ThrowIfCancellationRequested();
+
+                  try
+                  {
+                      V160WriteJson(
+                          V160CachePath(),cache);
+                  }
+                  catch(Exception ex)
+                  {
+                      library.Warning+=
+                          "No se pudo guardar cache: "+
+                          ex.Message;
+                  }
+
+                  return library;
+              }
+
+              // COMPROBAR SEPARACION DE ARTISTAS
+              // Y REPETICION DE CANCIONES
+
+              bool V160Eligible(
+                  V160Track track,
+                  V160Profile profile,
+                  double now,
+                  HashSet<string> used,
+                  Dictionary<string,double> lastSong,
+                  Dictionary<string,double> lastArtist)
+              {
+                  string key=V160SongKey(track);
+
+                  if(profile.Unique&&used.Contains(key))
+                      return false;
+
+                  if(profile.SongGap>0
+                      &&lastSong.TryGetValue(
+                          key,out double songEnd)
+                      &&now-songEnd<profile.SongGap*60)
+                      return false;
+
+                  if(profile.ArtistGap>0)
+                  {
+                      foreach(string artist in
+                          V160Artists(track))
+                      {
+                          if(lastArtist.TryGetValue(
+                              V160Key(artist),
+                              out double artistEnd)
+                              &&now-artistEnd
+                                  <profile.ArtistGap*60)
+                              return false;
+                      }
+                  }
+
+                  return true;
+              }
+
+              // ROTACION EQUILIBRADA POR PORCENTAJES
+
+              V160Result V160Generate(
+                  V160Library library,
+                  V160Profile profile,
+                  System.Threading.CancellationToken token)
+              {
+                  var result=new V160Result();
+
+                  var weights=
+                      new Dictionary<string,int>(
+                          StringComparer.OrdinalIgnoreCase);
+
+                  bool artistMode=profile.Mode==1;
+
+                  bool filterArtists=profile.Mode!=0;
+
+                  var selected=new HashSet<string>(
+                      profile.Artists.Select(V160Key));
+
+                  if(artistMode)
+                  {
+                      weights["Especial"]=100;
+                  }
+                  else
+                  {
+                      foreach(var row in profile.Rows)
+                      {
+                          if(row.Weight>0)
+                              weights[row.Genre]=row.Weight;
+                      }
+                  }
+
+                  var groups=
+                      new Dictionary<string,List<V160Track>>(
+                          StringComparer.OrdinalIgnoreCase);
+
+                  foreach(var weight in weights)
+                  {
+                      groups[weight.Key]=new List<V160Track>();
+
+                      result.Counts[weight.Key]=0;
+                  }
+
+                  foreach(var track in library.Tracks)
+                  {
+                      token.ThrowIfCancellationRequested();
+
+                      if(filterArtists
+                          &&!V160Artists(track).Any(
+                              a=>selected.Contains(
+                                  V160Key(a))))
+                          continue;
+
+                      string genre=artistMode
+                          ?"Especial":track.Genre;
+
+                      if(groups.TryGetValue(
+                          genre,out var group))
+                      {
+                          group.Add(track);
+                      }
+                  }
+
+                  var used=new HashSet<string>(
+                      StringComparer.OrdinalIgnoreCase);
+
+                  var lastSong=
+                      new Dictionary<string,double>();
+
+                  var lastArtist=
+                      new Dictionary<string,double>();
+
+                  double target=profile.Minutes*60.0;
+
+                  while(result.Seconds<target)
+                  {
+                      token.ThrowIfCancellationRequested();
+
+                      // PRIORIZAR EL GENERO MAS ATRASADO
+                      // RESPECTO A SU PORCENTAJE
+
+                      var order=weights.Keys
+                          .OrderByDescending(g=>
+                              weights[g]*
+                              (result.Tracks.Count+1)/100.0
+                              -result.Counts[g])
+                          .ThenBy(g=>Random.Shared.Next())
+                          .ToArray();
+
+                      V160Track chosen=null;
+
+                      string chosenGenre="";
+
+                      foreach(string genre in order)
+                      {
+                          var tracks=groups[genre];
+
+                          if(tracks.Count==0)
+                              continue;
+
+                          int start=Random.Shared.Next(
+                              tracks.Count);
+
+                          for(int i=0;i<tracks.Count;i++)
+                          {
+                              if(i%500==0)
+                                  token.ThrowIfCancellationRequested();
+
+                              var candidate=
+                                  tracks[
+                                      (start+i)%tracks.Count];
+
+                              if(!V160Eligible(
+                                  candidate,profile,
+                                  result.Seconds,
+                                  used,lastSong,lastArtist))
+                                  continue;
+
+                              chosen=candidate;
+
+                              chosenGenre=genre;
+
+                              break;
+                          }
+
+                          if(chosen!=null)
+                              break;
+                      }
+
+                      // NO ROMPER REGLAS DE REPETICION
+                      // SI NO HAY CANCIONES DISPONIBLES
+
+                      if(chosen==null)
+                          break;
+
+                      result.Tracks.Add(chosen);
+
+                      result.Counts[chosenGenre]++;
+
+                      result.Seconds+=chosen.Meta.Seconds;
+
+                      string songKey=V160SongKey(chosen);
+
+                      used.Add(songKey);
+
+                      lastSong[songKey]=result.Seconds;
+
+                      foreach(string artist in
+                          V160Artists(chosen))
+                      {
+                          lastArtist[V160Key(artist)]=
+                              result.Seconds;
+                      }
+                  }
+
+                  result.Complete=
+                      result.Seconds>=target;
+
+                  return result;
+              }
+
+              string V160Time(double seconds)
+              {
+                  return
+                      ((int)(seconds/3600))
+                          .ToString("00")+":"+
+                      ((int)(seconds/60)%60)
+                          .ToString("00")+":"+
+                      ((int)seconds%60)
+                          .ToString("00");
+              }
+
+              string V160Signature(List<V160Row> rows)
+              {
+                  return string.Join("\n",
+                      rows.Where(x=>
+                          !string.IsNullOrWhiteSpace(
+                              x.Folder))
+                      .Select(x=>
+                          x.Genre+"|"+x.Folder));
+              }
+
+              void V160Install()
+              {
+                  if(v160Installed)return;
+
+                  v160Installed=true;
+
+                  if(MainMenuStrip!=null)
+                  {
+                      var settings=MainMenuStrip.Items
+                          .OfType<ToolStripMenuItem>()
+                          .FirstOrDefault(x=>
+                              x.Text.IndexOf(
+                                  "CONFIGURACION",
+                                  StringComparison
+                                      .OrdinalIgnoreCase)>=0);
+
+                      var item=new ToolStripMenuItem(
+                          "Generador musical PRO");
+
+                      item.ForeColor=Color.Black;
+
+                      item.Click+=(_,_)=>V160Open();
+
+                      if(settings!=null)
+                      {
+                          settings.DropDownItems.Add(
+                              new ToolStripSeparator());
+
+                          settings.DropDownItems.Add(item);
+                      }
+                      else
+                      {
+                          item.ForeColor=Color.LightSkyBlue;
+
+                          MainMenuStrip.Items.Add(item);
+                      }
+                  }
+
+                  if(v154AuxList?.ContextMenuStrip!=null)
+                  {
+                      var menu=v154AuxList
+                          .ContextMenuStrip;
+
+                      menu.Items.Add(
+                          new ToolStripSeparator());
+
+                      menu.Items.Add(
+                          "Generar por generos o artistas",
+                          null,(_,_)=>V160Open());
+                  }
+              }
+
+              // VENTANA INDEPENDIENTE DEL GENERADOR
+
+              void V160Open()
+              {
+                  if(v160Window!=null
+                      &&!v160Window.IsDisposed)
+                  {
+                      v160Window.Activate();
+                      return;
+                  }
+
+                  var area=Screen.FromControl(this)
+                      .WorkingArea;
+
+                  var window=new Form
+                  {
+                      Text=
+                          "Diciembre Studio - Generador PRO",
+
+                      StartPosition=
+                          FormStartPosition.CenterParent,
+
+                      Size=new Size(
+                          Math.Min(1000,area.Width),
+                          Math.Min(650,area.Height)),
+
+                      BackColor=Color.FromArgb(18,30,44),
+
+                      ForeColor=Color.White,
+
+                      ShowInTaskbar=false
+                  };
+
+                  v160Window=window;
+
+                  var cancel=
+                      new System.Threading
+                          .CancellationTokenSource();
+
+                  V160Library library=null;
+
+                  string scanSignature="";
+
+                  bool rebuilding=false;
+
+                  bool busy=false;
+
+                  var chosenArtists=
+                      new HashSet<string>(
+                          StringComparer.OrdinalIgnoreCase);
+
+                  var root=new TableLayoutPanel
+                  {
+                      Dock=DockStyle.Fill,
+                      ColumnCount=1,
+                      RowCount=5,
+                      Padding=new Padding(8)
+                  };
+
+                  root.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,40));
+
+                  root.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,40));
+
+                  root.RowStyles.Add(
+                      new RowStyle(SizeType.Percent,100));
+
+                  root.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,40));
+
+                  root.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,48));
+
+                  window.Controls.Add(root);
+
+                  FlowLayoutPanel Bar()
+                  {
+                      return new FlowLayoutPanel
+                      {
+                          Dock=DockStyle.Fill,
+                          WrapContents=false,
+                          AutoScroll=true,
+                          Margin=new Padding(0)
+                      };
+                  }
+
+                  void LabelText(
+                      Control parent,string text)
+                  {
+                      parent.Controls.Add(new Label
+                      {
+                          Text=text,
+                          AutoSize=true,
+                          ForeColor=Color.LightSkyBlue,
+                          Margin=new Padding(4,9,3,0)
+                      });
+                  }
+
+                  NumericUpDown Number(
+                      Control parent,
+                      int min,int max,
+                      int value,int width)
+                  {
+                      var field=new NumericUpDown
+                      {
+                          Minimum=min,
+                          Maximum=max,
+                          Value=value,
+                          Width=width,
+                          Margin=new Padding(3,5,3,0)
+                      };
+
+                      parent.Controls.Add(field);
+
+                      return field;
+                  }
+
+                  var top=Bar();
+
+                  root.Controls.Add(top,0,0);
+
+                  LabelText(top,"Modo");
+
+                  var mode=new ComboBox
+                  {
+                      DropDownStyle=
+                          ComboBoxStyle.DropDownList,
+
+                      Width=155
+                  };
+
+                  mode.Items.AddRange(new object[]
+                  {
+                      "Por generos",
+                      "Por artistas",
+                      "Generos + artistas"
+                  });
+
+                  mode.SelectedIndex=0;
+
+                  top.Controls.Add(mode);
+
+                  LabelText(top,"Minutos");
+
+                  var minutes=Number(
+                      top,15,1440,360,65);
+
+                  minutes.Increment=15;
+
+                  LabelText(top,"Artista: min.");
+
+                  var artistGap=Number(
+                      top,0,360,45,55);
+
+                  LabelText(top,"Cancion: min.");
+
+                  var songGap=Number(
+                      top,0,1440,240,65);
+
+                  var options=Bar();
+
+                  root.Controls.Add(options,0,1);
+
+                  var unique=new CheckBox
+                  {
+                      Text="No repetir canciones",
+                      Checked=true,
+                      AutoSize=true,
+                      Margin=new Padding(3,9,3,0)
+                  };
+
+                  options.Controls.Add(unique);
+
+                  var total=new Label
+                  {
+                      AutoSize=true,
+                      ForeColor=Color.LightGreen,
+                      Margin=new Padding(10,9,3,0)
+                  };
+
+                  options.Controls.Add(total);
+
+                  var body=new TableLayoutPanel
+                  {
+                      Dock=DockStyle.Fill,
+                      ColumnCount=2,
+                      RowCount=1
+                  };
+
+                  body.ColumnStyles.Add(
+                      new ColumnStyle(
+                          SizeType.Percent,60));
+
+                  body.ColumnStyles.Add(
+                      new ColumnStyle(
+                          SizeType.Percent,40));
+
+                  root.Controls.Add(body,0,2);
+
+                  // PANEL DE GENEROS Y CARPETAS
+
+                  var left=new TableLayoutPanel
+                  {
+                      Dock=DockStyle.Fill,
+                      ColumnCount=1,
+                      RowCount=2
+                  };
+
+                  left.RowStyles.Add(
+                      new RowStyle(
+                          SizeType.Absolute,36));
+
+                  left.RowStyles.Add(
+                      new RowStyle(
+                          SizeType.Percent,100));
+
+                  body.Controls.Add(left,0,0);
+
+                  var categoryTools=Bar();
+
+                  left.Controls.Add(categoryTools,0,0);
+
+                  var grid=new DataGridView
+                  {
+                      Dock=DockStyle.Fill,
+
+                      AllowUserToAddRows=true,
+
+                      AllowUserToDeleteRows=true,
+
+                      RowHeadersVisible=false,
+
+                      AutoSizeColumnsMode=
+                          DataGridViewAutoSizeColumnsMode.Fill,
+
+                      SelectionMode=
+                          DataGridViewSelectionMode
+                              .FullRowSelect,
+
+                      MultiSelect=false,
+
+                      BackgroundColor=
+                          Color.FromArgb(25,40,58)
+                  };
+
+                  grid.DefaultCellStyle.BackColor=
+                      Color.FromArgb(30,48,68);
+
+                  grid.DefaultCellStyle.ForeColor=
+                      Color.White;
+
+                  grid.Columns.Add(
+                      "Genre","Genero");
+
+                  grid.Columns.Add(
+                      "Folder","Carpeta musical");
+
+                  grid.Columns.Add(
+                      "Weight","%");
+
+                  grid.Columns[0].FillWeight=75;
+                  grid.Columns[1].FillWeight=150;
+                  grid.Columns[2].FillWeight=35;
+
+                  left.Controls.Add(grid,0,1);
+
+                  V154Button(
+                      categoryTools,"CARPETA",()=>{
+                          if(grid.CurrentRow==null)
+                              return;
+
+                          using var dialog=
+                              new FolderBrowserDialog
+                              {
+                                  Description=
+                                      "Selecciona carpeta musical"
+                              };
+
+                          if(dialog.ShowDialog(window)
+                              ==DialogResult.OK)
+                          {
+                              if(grid.CurrentRow.IsNewRow)
+                              {
+                                  int i=grid.Rows.Add(
+                                      "Nuevo genero",
+                                      dialog.SelectedPath,0);
+
+                                  grid.CurrentCell=
+                                      grid.Rows[i].Cells[0];
+                              }
+                              else
+                              {
+                                  grid.CurrentRow.Cells[1]
+                                      .Value=dialog.SelectedPath;
+                              }
+                          }
+                      },90);
+
+                  V154Button(
+                      categoryTools,"+ GENERO",()=>{
+                          int i=grid.Rows.Add(
+                              "Nuevo genero","",0);
+
+                          grid.CurrentCell=
+                              grid.Rows[i].Cells[0];
+                      },90);
+
+                  V154Button(
+                      categoryTools,"QUITAR",()=>{
+                          if(grid.CurrentRow!=null
+                              &&!grid.CurrentRow.IsNewRow)
+                          {
+                              grid.Rows.Remove(
+                                  grid.CurrentRow);
+                          }
+                      },75,true);
+
+                  // PANEL DE ARTISTAS
+
+                  var right=new TableLayoutPanel
+                  {
+                      Dock=DockStyle.Fill,
+                      ColumnCount=1,
+                      RowCount=3
+                  };
+
+                  right.RowStyles.Add(
+                      new RowStyle(
+                          SizeType.Absolute,30));
+
+                  right.RowStyles.Add(
+                      new RowStyle(
+                          SizeType.Percent,100));
+
+                  right.RowStyles.Add(
+                      new RowStyle(
+                          SizeType.Absolute,35));
+
+                  body.Controls.Add(right,1,0);
+
+                  var search=new TextBox
+                  {
+                      Dock=DockStyle.Fill,
+                      PlaceholderText="Buscar artista..."
+                  };
+
+                  right.Controls.Add(search,0,0);
+
+                  var artists=new CheckedListBox
+                  {
+                      Dock=DockStyle.Fill,
+                      CheckOnClick=true,
+                      IntegralHeight=false,
+                      BackColor=
+                          Color.FromArgb(25,40,58),
+                      ForeColor=Color.White
+                  };
+
+                  right.Controls.Add(artists,0,1);
+
+                  var artistTools=Bar();
+
+                  right.Controls.Add(artistTools,0,2);
+
+                  void RefreshArtists()
+                  {
+                      rebuilding=true;
+
+                      artists.BeginUpdate();
+
+                      try
+                      {
+                          artists.Items.Clear();
+
+                          if(library==null)return;
+
+                          string filter=
+                              V160Key(search.Text);
+
+                          var names=library.Tracks
+                              .SelectMany(V160Artists)
+                              .Distinct(
+                                  StringComparer.OrdinalIgnoreCase)
+                              .Where(x=>
+                                  V160Key(x).Contains(filter))
+                              .OrderBy(x=>x);
+
+                          foreach(string name in names)
+                          {
+                              artists.Items.Add(
+                                  name,
+                                  chosenArtists.Contains(name));
+                          }
+                      }
+                      finally
+                      {
+                          artists.EndUpdate();
+
+                          rebuilding=false;
+                      }
+                  }
+
+                  search.TextChanged+=(_,_)=>{
+                      RefreshArtists();
+                  };
+
+                  artists.ItemCheck+=(_,e)=>{
+                      if(rebuilding)return;
+
+                      string name=Convert.ToString(
+                          artists.Items[e.Index]);
+
+                      if(e.NewValue==CheckState.Checked)
+                          chosenArtists.Add(name);
+                      else
+                          chosenArtists.Remove(name);
+                  };
+
+                  V154Button(
+                      artistTools,"MARCAR TODOS",()=>{
+                          for(int i=0;
+                              i<artists.Items.Count;i++)
+                          {
+                              artists.SetItemChecked(i,true);
+                          }
+                      },110);
+
+                  V154Button(
+                      artistTools,"LIMPIAR",()=>{
+                          chosenArtists.Clear();
+
+                          RefreshArtists();
+                      },75);
+
+                  // ESTADISTICAS
+
+                  var status160=new Label
+                  {
+                      Dock=DockStyle.Fill,
+                      ForeColor=Color.LightSkyBlue,
+                      TextAlign=ContentAlignment.MiddleLeft,
+                      Text="Configura tus carpetas musicales."
+                  };
+
+                  root.Controls.Add(status160,0,4);
+
+                  void UpdateTotal()
+                  {
+                      int sum=0;
+
+                      foreach(DataGridViewRow row
+                          in grid.Rows)
+                      {
+                          if(row.IsNewRow)continue;
+
+                          if(int.TryParse(
+                              Convert.ToString(
+                                  row.Cells[2].Value),
+                              out int weight))
+                          {
+                              sum+=weight;
+                          }
+                      }
+
+                      total.Text=
+                          "TOTAL: "+sum+" %";
+
+                      total.ForeColor=sum==100
+                          ?Color.LightGreen
+                          :Color.OrangeRed;
+                  }
+
+                  grid.CellValueChanged+=(_,_)=>{
+                      UpdateTotal();
+                  };
+
+                  grid.RowsRemoved+=(_,_)=>{
+                      UpdateTotal();
+                  };
+
+                  grid.RowsAdded+=(_,_)=>{
+                      UpdateTotal();
+                  };
+
+                  V160Profile ReadProfile()
+                  {
+                      grid.EndEdit();
+
+                      var profile=new V160Profile
+                      {
+                          Mode=mode.SelectedIndex,
+
+                          Minutes=(int)minutes.Value,
+
+                          ArtistGap=(int)artistGap.Value,
+
+                          SongGap=(int)songGap.Value,
+
+                          Unique=unique.Checked,
+
+                          Artists=chosenArtists.ToArray()
+                      };
+
+                      foreach(DataGridViewRow row
+                          in grid.Rows)
+                      {
+                          if(row.IsNewRow)continue;
+
+                          string genre=Convert.ToString(
+                              row.Cells[0].Value)
+                              ?.Trim()??"";
+
+                          string folder=Convert.ToString(
+                              row.Cells[1].Value)
+                              ?.Trim()??"";
+
+                          if(genre.Length==0)
+                          {
+                              if(folder.Length>0)
+                                  throw new Exception(
+                                      "Falta nombre del genero.");
+
+                              continue;
+                          }
+
+                          if(!int.TryParse(
+                              Convert.ToString(
+                                  row.Cells[2].Value),
+                              out int weight)
+                              ||weight<0||weight>100)
+                          {
+                              throw new Exception(
+                                  "Porcentaje incorrecto: "+
+                                  genre);
+                          }
+
+                          profile.Rows.Add(new V160Row
+                          {
+                              Genre=genre,
+                              Folder=folder,
+                              Weight=weight
+                          });
+                      }
+
+                      if(profile.Rows
+                          .GroupBy(x=>V160Key(x.Genre))
+                          .Any(g=>g.Count()>1))
+                      {
+                          throw new Exception(
+                              "No repitas nombres de generos.");
+                      }
+
+                      return profile;
+                  }
+
+                  void LoadProfile(V160Profile profile)
+                  {
+                      mode.SelectedIndex=Math.Clamp(
+                          profile.Mode,0,2);
+
+                      minutes.Value=Math.Clamp(
+                          profile.Minutes,15,1440);
+
+                      artistGap.Value=Math.Clamp(
+                          profile.ArtistGap,0,360);
+
+                      songGap.Value=Math.Clamp(
+                          profile.SongGap,0,1440);
+
+                      unique.Checked=profile.Unique;
+
+                      chosenArtists.Clear();
+
+                      foreach(string artist in
+                          profile.Artists
+                              ??Array.Empty<string>())
+                      {
+                          chosenArtists.Add(artist);
+                      }
+
+                      grid.Rows.Clear();
+
+                      foreach(var row in
+                          profile.Rows
+                              ??new List<V160Row>())
+                      {
+                          grid.Rows.Add(
+                              row.Genre,
+                              row.Folder,
+                              row.Weight);
+                      }
+
+                      library=null;
+
+                      scanSignature="";
+
+                      RefreshArtists();
+
+                      UpdateTotal();
+
+                      status160.Text=
+                          "Perfil cargado. Analiza la biblioteca.";
+                  }
+
+                  void SetBusy(bool value)
+                  {
+                      busy=value;
+
+                      root.Enabled=!value;
+
+                      window.UseWaitCursor=value;
+                  }
+
+                  void SaveLast(V160Profile profile)
+                  {
+                      try
+                      {
+                          V160WriteJson(
+                              V160LastProfile(),profile);
+                      }
+                      catch(Exception ex)
+                      {
+                          status160.Text=
+                              "Error guardando perfil: "+
+                              ex.Message;
+                      }
+                  }
+
+                  // BARRA DE OPERACIONES
+
+                  var actions=Bar();
+
+                  root.Controls.Add(actions,0,3);
+
+                  V154Button(
+                      actions,"ABRIR PERFIL",()=>{
+                          using var dialog=
+                              new OpenFileDialog
+                              {
+                                  Filter=
+                                      "Perfil musical|*.json"
+                              };
+
+                          if(dialog.ShowDialog(window)
+                              !=DialogResult.OK)
+                              return;
+
+                          try
+                          {
+                              var profile=
+                                  System.Text.Json
+                                  .JsonSerializer
+                                  .Deserialize<V160Profile>(
+                                      File.ReadAllText(
+                                          dialog.FileName));
+
+                              if(profile!=null)
+                                  LoadProfile(profile);
+                          }
+                          catch(Exception ex)
+                          {
+                              MessageBox.Show(
+                                  window,ex.Message);
+                          }
+                      },110);
+
+                  V154Button(
+                      actions,"GUARDAR PERFIL",()=>{
+                          try
+                          {
+                              var profile=ReadProfile();
+
+                              using var dialog=
+                                  new SaveFileDialog
+                                  {
+                                      Filter=
+                                          "Perfil musical|*.json",
+
+                                      DefaultExt="json",
+
+                                      FileName=
+                                          "Programacion.json"
+                                  };
+
+                              if(dialog.ShowDialog(window)
+                                  ==DialogResult.OK)
+                              {
+                                  V160WriteJson(
+                                      dialog.FileName,
+                                      profile);
+
+                                  SaveLast(profile);
+                              }
+                          }
+                          catch(Exception ex)
+                          {
+                              MessageBox.Show(
+                                  window,ex.Message);
+                          }
+                      },125);
+
+                  // ANALIZAR BIBLIOTECA
+
+                  V154Button(
+                      actions,"ANALIZAR MUSICA",
+                      async ()=>{
+                          if(busy)return;
+
+                          try
+                          {
+                              var profile=ReadProfile();
+
+                              var rows=profile.Rows
+                                  .Where(x=>
+                                      !string.IsNullOrWhiteSpace(
+                                          x.Folder))
+                                  .ToList();
+
+                              if(rows.Count==0)
+                              {
+                                  throw new Exception(
+                                      "Selecciona al menos "+
+                                      "una carpeta musical.");
+                              }
+
+                              foreach(var row in rows)
+                              {
+                                  if(!Directory.Exists(
+                                      row.Folder))
+                                  {
+                                      throw new Exception(
+                                          "Carpeta no disponible: "+
+                                          row.Genre);
+                                  }
+                              }
+
+                              SetBusy(true);
+
+                              library=null;
+
+                              status160.Text=
+                                  "Analizando biblioteca...";
+
+                              var progress=
+                                  new Progress<string>(text=>{
+                                      if(!window.IsDisposed)
+                                          status160.Text=text;
+                                  });
+
+                              library=await Task.Run(()=>
+                                  V160Scan(
+                                      rows,progress,
+                                      cancel.Token));
+
+                              if(window.IsDisposed)return;
+
+                              scanSignature=V160Signature(
+                                  profile.Rows);
+
+                              RefreshArtists();
+
+                              SaveLast(profile);
+
+                              status160.Text=
+                                  library.Tracks.Count+
+                                  " canciones | "+
+                                  library.Unknown+
+                                  " sin artista | "+
+                                  library.Skipped+
+                                  " omitidas | "+
+                                  library.Duplicates+
+                                  " rutas duplicadas";
+
+                              if(library.Warning.Length>0)
+                              {
+                                  MessageBox.Show(
+                                      window,
+                                      library.Warning,
+                                      "Avisos de biblioteca");
+                              }
+                          }
+                          catch(OperationCanceledException){}
+                          catch(Exception ex)
+                          {
+                              if(!window.IsDisposed)
+                                  MessageBox.Show(
+                                      window,ex.Message);
+                          }
+                          finally
+                          {
+                              if(!window.IsDisposed)
+                                  SetBusy(false);
+                          }
+                      },140);
+
+                  // GENERAR PROGRAMACION
+
+                  var generate=V154Button(
+                      actions,"GENERAR EN AUXILIAR",
+                      async ()=>{
+                          if(busy)return;
+
+                          try
+                          {
+                              var profile=ReadProfile();
+
+                              if(library==null
+                                  ||library.Tracks.Count==0)
+                              {
+                                  throw new Exception(
+                                      "Primero analiza la musica.");
+                              }
+
+                              if(scanSignature!=V160Signature(
+                                  profile.Rows))
+                              {
+                                  throw new Exception(
+                                      "Las carpetas cambiaron. "+
+                                      "Analiza la biblioteca de nuevo.");
+                              }
+
+                              if(profile.Mode!=1)
+                              {
+                                  if(profile.Rows.Sum(
+                                      x=>x.Weight)!=100)
+                                  {
+                                      throw new Exception(
+                                          "Los porcentajes "+
+                                          "deben sumar 100.");
+                                  }
+
+                                  if(profile.Rows.Any(x=>
+                                      x.Weight>0
+                                      &&string.IsNullOrWhiteSpace(
+                                          x.Folder)))
+                                  {
+                                      throw new Exception(
+                                          "Asigna una carpeta "+
+                                          "a cada genero activo.");
+                                  }
+                              }
+
+                              if(profile.Mode!=0
+                                  &&profile.Artists.Length==0)
+                              {
+                                  throw new Exception(
+                                      "Selecciona los artistas.");
+                              }
+
+                              SetBusy(true);
+
+                              status160.Text=
+                                  "Generando programacion...";
+
+                              var result=await Task.Run(()=>
+                                  V160Generate(
+                                      library,profile,
+                                      cancel.Token));
+
+                              if(window.IsDisposed)return;
+
+                              if(result.Tracks.Count==0)
+                              {
+                                  MessageBox.Show(
+                                      window,
+                                      "No hay canciones que "+
+                                      "cumplan las condiciones.",
+                                      "Generador");
+
+                                  return;
+                              }
+
+                              string report=
+                                  "Canciones: "+
+                                  result.Tracks.Count+
+                                  "\nDuracion: "+
+                                  V160Time(result.Seconds)+
+                                  "\nObjetivo: "+
+                                  V160Time(
+                                      profile.Minutes*60)+
+                                  "\n\nDistribucion real:\n";
+
+                              foreach(var item
+                                  in result.Counts)
+                              {
+                                  double percentage=
+                                      item.Value*100.0/
+                                      result.Tracks.Count;
+
+                                  report+=item.Key+": "+
+                                      item.Value+" pistas ("+
+                                      percentage.ToString("0.0")+
+                                      " %)\n";
+                              }
+
+                              if(!result.Complete)
+                              {
+                                  report+=
+                                      "\nNo hay suficientes "+
+                                      "canciones para completar "+
+                                      "el tiempo respetando "+
+                                      "las reglas de repeticion.\n";
+                              }
+
+                              report+=
+                                  "\nSI: Reemplazar borrador auxiliar."+
+                                  "\nNO: Agregar al final de auxiliar."+
+                                  "\nCANCELAR: Conservar todo igual.";
+
+                              var answer=MessageBox.Show(
+                                  window,report,
+                                  "Programacion generada",
+                                  MessageBoxButtons.YesNoCancel,
+                                  MessageBoxIcon.Information);
+
+                              if(answer==DialogResult.Cancel)
+                                  return;
+
+                              if(answer==DialogResult.Yes)
+                                  v154Draft.Clear();
+
+                              foreach(var track
+                                  in result.Tracks)
+                              {
+                                  v154Draft.Add(
+                                      new V154Entry
+                                      {
+                                          Path=track.Path,
+
+                                          Seconds=
+                                              track.Meta.Seconds
+                                      });
+                              }
+
+                              v154DraftName=
+                                  "Programacion PRO "+
+                                  DateTime.Now.ToString(
+                                      "dd-MM HH:mm");
+
+                              V154Changed();
+
+                              SaveLast(profile);
+
+                              v154Tabs.SelectedTab=
+                                  v154AuxPage;
+
+                              status160.Text=
+                                  "Auxiliar: "+
+                                  result.Tracks.Count+
+                                  " canciones generadas.";
+
+                              window.Close();
+                          }
+                          catch(OperationCanceledException){}
+                          catch(Exception ex)
+                          {
+                              if(!window.IsDisposed)
+                                  MessageBox.Show(
+                                      window,ex.Message);
+                          }
+                          finally
+                          {
+                              if(!window.IsDisposed)
+                                  SetBusy(false);
+                          }
+                      },175);
+
+                  generate.BackColor=
+                      Color.FromArgb(24,115,78);
+
+                  // RECUPERAR ULTIMO PERFIL
+
+                  try
+                  {
+                      string file=V160LastProfile();
+
+                      if(File.Exists(file))
+                      {
+                          var profile=
+                              System.Text.Json
+                              .JsonSerializer
+                              .Deserialize<V160Profile>(
+                                  File.ReadAllText(file));
+
+                          LoadProfile(
+                              profile??V160Defaults());
+                      }
+                      else
+                      {
+                          LoadProfile(V160Defaults());
+                      }
+                  }
+                  catch
+                  {
+                      LoadProfile(V160Defaults());
+                  }
+
+                  window.FormClosed+=(_,_)=>{
+                      cancel.Cancel();
+
+                      if(ReferenceEquals(
+                          v160Window,window))
+                          v160Window=null;
+                  };
+
+                  window.Show(this);
+              }
+
+          """
+
+          pattern=r'void\s+V155Install\s*\('
+
+          match=re.search(pattern,s)
+
+          if not match:
+              raise RuntimeError(
+                  "No se encontro Studio 1.5.5"
+              )
+
+          s=s[:match.start()]+methods+s[match.start():]
+
+          p.write_text(s,encoding="utf-8")
+
+          p=Path("pc/DiciembreStudio.csproj")
+
+          s=p.read_text(encoding="utf-8-sig")
+
+          s=s.replace(
+              "<Version>1.5.5</Version>",
+              "<Version>1.6.0</Version>"
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          print("Generador musical PRO 1.6.0 preparado")
+          '@ | Set-Content patch_pc160.py -Encoding UTF8
+
+          python patch_pc160.py
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Compilar Studio PC 1.6.0
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o "$PWD/publish"
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Crear instalador PC 1.6.0
+        shell: pwsh
+        run: |
+          & ./instalador160.ps1
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.6.0
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.6.0
+          path: publish/
+          if-no-files-found: error
 

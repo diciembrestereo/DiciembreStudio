@@ -1,1 +1,1460 @@
+name: Diciembre Studio PRO PC 1.5.4
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-154.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar Studio PC 1.5.3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference="Stop"
+
+          function Read-Part154($file,$start,$end) {
+            $lines=Get-Content $file -Encoding UTF8
+
+            $a=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $start
+              } | Select-Object -First 1
+
+            $b=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $end
+              } | Select-Object -First 1
+
+            if ($null -eq $a -or $null -eq $b) {
+              throw "Paso no encontrado: $start"
+            }
+
+            return (
+              $lines[($a+3)..($b-1)] |
+              ForEach-Object {
+                $_ -replace '^ {10}', ''
+              }
+            ) -join "`n"
+          }
+
+          $file=".github/workflows/studio-pc-153.yml"
+
+          $base=Read-Part154 $file `
+            "- name: Recuperar Studio PC 1.5.2" `
+            "- name: Organizar cabina y menu de configuracion"
+
+          & ([scriptblock]::Create($base))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $update=Read-Part154 $file `
+            "- name: Organizar cabina y menu de configuracion" `
+            "- name: Compilar Studio PC 1.5.3"
+
+          & ([scriptblock]::Create($update))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          (Get-Content instalador153.ps1 -Raw).
+            Replace("1.5.3","1.5.4") |
+            Set-Content instalador154.ps1 -Encoding UTF8
+
+      - name: Doble lista principal y auxiliar
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import re
+
+          p=Path("pc/Program.cs")
+          s=p.read_text(encoding="utf-8-sig")
+
+          def rx(pattern,new):
+              global s
+              s,n=re.subn(
+                  pattern,lambda m:new,s,count=1
+              )
+              if n!=1:
+                  raise RuntimeError(
+                      "No encontrado: "+pattern
+                  )
+
+          rx(
+              r'DICIEMBRE STUDIO PRO PC 1\.5\.3',
+              "DICIEMBRE STUDIO PRO PC 1.5.4"
+          )
+
+          rx(
+              r'primary\s*\.\s*Multiline\s*=\s*false\s*;',
+              """
+              primary.Multiline=false;
+              V154InstallLists();
+              """
+          )
+
+          methods=r"""
+
+              // DICIEMBRE STUDIO PRO 1.5.4
+              // LISTA AUXILIAR INDEPENDIENTE
+
+              sealed class V154Entry
+              {
+                  public string Path="";
+                  public double? Seconds;
+
+                  public override string ToString()
+                  {
+                      if(Path=="DICIEMBRE_CMD_STOP")
+                          return "[COMANDO] STOP";
+
+                      if(Path=="DICIEMBRE_CMD_FIN_STREAM")
+                          return "[COMANDO] FIN STREAM";
+
+                      string name=System.IO.Path
+                          .GetFileNameWithoutExtension(Path);
+
+                      string time=Seconds.HasValue
+                          &&Seconds.Value>=0
+                          ?TimeSpan.FromSeconds(
+                              Seconds.Value).ToString(@"mm\:ss")
+                          :"--:--";
+
+                      return time+"   "+name;
+                  }
+              }
+
+              readonly List<V154Entry> v154Draft=new();
+
+              TabControl v154Tabs;
+              TabPage v154AuxPage;
+              ListBox v154AuxList;
+              Label v154Stats;
+              bool v154Reading;
+              bool v154Installed;
+
+              Point v154DragStart;
+              int v154DragIndex=-1;
+
+              string v154DraftName="Nueva programacion";
+              string v154SaveError="";
+
+              string V154AutoFile()
+              {
+                  return System.IO.Path.Combine(
+                      Environment.GetFolderPath(
+                          Environment.SpecialFolder
+                          .LocalApplicationData),
+                      "DiciembreStudio",
+                      "auxiliar.m3u8");
+              }
+
+              bool V154Command(string path)
+              {
+                  return path=="DICIEMBRE_CMD_STOP"
+                      ||path=="DICIEMBRE_CMD_FIN_STREAM";
+              }
+
+              bool V154Valid(string path)
+              {
+                  if(V154Command(path))
+                      return true;
+
+                  if(string.IsNullOrWhiteSpace(path)
+                      ||!File.Exists(path))
+                      return false;
+
+                  string ext=System.IO.Path
+                      .GetExtension(path)
+                      .ToLowerInvariant();
+
+                  return new[]{
+                      ".mp3",".wav",".ogg",".opus",
+                      ".flac",".m4a",".aac",".wma",
+                      ".aiff"
+                  }.Contains(ext);
+              }
+
+              Button V154Button(
+                  Control parent,
+                  string caption,
+                  Action action,
+                  int width=95,
+                  bool danger=false)
+              {
+                  var b=new Button
+                  {
+                      Text=caption,
+                      Width=width,
+                      Height=30,
+                      Margin=new Padding(2),
+                      FlatStyle=FlatStyle.Flat,
+                      Font=new Font("Segoe UI",8,
+                          FontStyle.Bold),
+                      ForeColor=Color.White,
+                      BackColor=danger
+                          ?Color.FromArgb(130,45,55)
+                          :Color.FromArgb(36,88,130)
+                  };
+
+                  b.FlatAppearance.BorderSize=0;
+
+                  b.Click+=(_,_)=>action();
+
+                  parent.Controls.Add(b);
+
+                  return b;
+              }
+
+              void V154InstallLists()
+              {
+                  if(v154Installed||musicList.Parent==null)
+                      return;
+
+                  v154Installed=true;
+
+                  Control host=musicList.Parent;
+
+                  int oldIndex=host.Controls
+                      .GetChildIndex(musicList);
+
+                  DockStyle oldDock=musicList.Dock;
+
+                  AnchorStyles oldAnchor=musicList.Anchor;
+
+                  Rectangle oldBounds=musicList.Bounds;
+
+                  Padding oldMargin=musicList.Margin;
+
+                  var table=host as TableLayoutPanel;
+
+                  int row=-1,col=-1,rs=1,cs=1;
+
+                  if(table!=null)
+                  {
+                      var position=table
+                          .GetPositionFromControl(musicList);
+
+                      row=position.Row;
+                      col=position.Column;
+
+                      rs=table.GetRowSpan(musicList);
+                      cs=table.GetColumnSpan(musicList);
+                  }
+
+                  host.SuspendLayout();
+
+                  try
+                  {
+                      v154Tabs=new TabControl
+                      {
+                          Dock=oldDock,
+                          Anchor=oldAnchor,
+                          Bounds=oldBounds,
+                          Margin=oldMargin,
+                          Font=new Font("Segoe UI",9,
+                              FontStyle.Bold)
+                      };
+
+                      var main=new TabPage("PRINCIPAL")
+                      {
+                          BackColor=Color.FromArgb(17,29,43),
+                          Padding=new Padding(0)
+                      };
+
+                      v154AuxPage=new TabPage("AUXILIAR")
+                      {
+                          BackColor=Color.FromArgb(17,29,43),
+                          Padding=new Padding(3)
+                      };
+
+                      host.Controls.Remove(musicList);
+
+                      v154Tabs.TabPages.Add(main);
+
+                      v154Tabs.TabPages.Add(v154AuxPage);
+
+                      main.Controls.Add(musicList);
+
+                      musicList.Dock=DockStyle.Fill;
+
+                      if(table!=null&&row>=0&&col>=0)
+                      {
+                          table.Controls.Add(
+                              v154Tabs,col,row);
+
+                          table.SetRowSpan(v154Tabs,rs);
+                          table.SetColumnSpan(v154Tabs,cs);
+                      }
+                      else
+                      {
+                          host.Controls.Add(v154Tabs);
+
+                          host.Controls.SetChildIndex(
+                              v154Tabs,
+                              Math.Min(oldIndex,
+                                  host.Controls.Count-1));
+                      }
+
+                      V154BuildAuxiliary();
+
+                      v154Tabs.SelectedIndex=0;
+                  }
+                  finally
+                  {
+                      host.ResumeLayout(true);
+                  }
+
+                  V154PlaceQuickButtons();
+
+                  // RECUPERAR BORRADOR INDEPENDIENTE
+
+                  try
+                  {
+                      string file=V154AutoFile();
+
+                      if(File.Exists(file))
+                      {
+                          int missing;
+
+                          foreach(string path in
+                              V154ReadM3U(file,out missing))
+                          {
+                              v154Draft.Add(new V154Entry
+                              {
+                                  Path=path
+                              });
+                          }
+
+                          v154DraftName=
+                              "Programacion recuperada";
+                      }
+                  }
+                  catch(Exception ex)
+                  {
+                      v154SaveError=ex.Message;
+                  }
+
+                  V154Redraw();
+
+                  V154ScanDurations();
+
+                  RefreshLists();
+              }
+
+              void V154BuildAuxiliary()
+              {
+                  var layout=new TableLayoutPanel
+                  {
+                      Dock=DockStyle.Fill,
+                      ColumnCount=1,
+                      RowCount=5,
+                      Margin=new Padding(0)
+                  };
+
+                  layout.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,25));
+
+                  layout.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,36));
+
+                  layout.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,36));
+
+                  layout.RowStyles.Add(
+                      new RowStyle(SizeType.Percent,100));
+
+                  layout.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,50));
+
+                  var banner=new Label
+                  {
+                      Text="PREPARACION - NO SALE AL AIRE",
+                      Dock=DockStyle.Fill,
+                      ForeColor=Color.LightSkyBlue,
+                      Font=new Font("Segoe UI",9,
+                          FontStyle.Bold),
+                      TextAlign=ContentAlignment.MiddleLeft
+                  };
+
+                  layout.Controls.Add(banner,0,0);
+
+                  var top=new FlowLayoutPanel
+                  {
+                      Dock=DockStyle.Fill,
+                      WrapContents=false,
+                      AutoScroll=true,
+                      Margin=new Padding(0)
+                  };
+
+                  V154Button(top,"ABRIR",
+                      V154OpenAux,70);
+
+                  V154Button(top,"GUARDAR",
+                      V154SaveAux,80);
+
+                  V154Button(top,"AGREGAR",
+                      V154PickMusic,80);
+
+                  V154Button(top,"CARPETAS",
+                      V154FromFolders,85);
+
+                  V154Button(top,"VACIAR",
+                      V154ClearAux,70,true);
+
+                  layout.Controls.Add(top,0,1);
+
+                  var edit=new FlowLayoutPanel
+                  {
+                      Dock=DockStyle.Fill,
+                      WrapContents=false,
+                      AutoScroll=true,
+                      Margin=new Padding(0)
+                  };
+
+                  V154Button(edit,"SUBIR",
+                      ()=>V154Move(-1),65);
+
+                  V154Button(edit,"BAJAR",
+                      ()=>V154Move(1),65);
+
+                  V154Button(edit,"QUITAR",
+                      V154Remove,70,true);
+
+                  V154Button(edit,"PREESCUCHA",
+                      V154Preview,100);
+
+                  V154Button(edit,"STOP",
+                      ()=>V154AddCommand(
+                          "DICIEMBRE_CMD_STOP"),60);
+
+                  V154Button(edit,"FIN STREAM",
+                      ()=>V154AddCommand(
+                          "DICIEMBRE_CMD_FIN_STREAM"),95);
+
+                  layout.Controls.Add(edit,0,2);
+
+                  v154AuxList=new ListBox
+                  {
+                      Dock=DockStyle.Fill,
+                      BackColor=Color.FromArgb(20,34,50),
+                      ForeColor=Color.White,
+                      BorderStyle=BorderStyle.FixedSingle,
+                      Font=new Font("Segoe UI",10),
+                      IntegralHeight=false,
+                      HorizontalScrollbar=true,
+                      AllowDrop=true
+                  };
+
+                  layout.Controls.Add(v154AuxList,0,3);
+
+                  var footer=new TableLayoutPanel
+                  {
+                      Dock=DockStyle.Fill,
+                      ColumnCount=2,
+                      RowCount=1,
+                      Margin=new Padding(0)
+                  };
+
+                  footer.ColumnStyles.Add(
+                      new ColumnStyle(SizeType.Percent,100));
+
+                  footer.ColumnStyles.Add(
+                      new ColumnStyle(SizeType.Absolute,165));
+
+                  v154Stats=new Label
+                  {
+                      Dock=DockStyle.Fill,
+                      ForeColor=Color.LightSkyBlue,
+                      TextAlign=ContentAlignment.MiddleLeft,
+                      Font=new Font("Segoe UI",8)
+                  };
+
+                  footer.Controls.Add(v154Stats,0,0);
+
+                  var transfer=new Button
+                  {
+                      Dock=DockStyle.Fill,
+                      Text="ENVIAR A PRINCIPAL",
+                      BackColor=Color.FromArgb(24,115,78),
+                      ForeColor=Color.White,
+                      FlatStyle=FlatStyle.Flat,
+                      Font=new Font("Segoe UI",9,
+                          FontStyle.Bold)
+                  };
+
+                  transfer.FlatAppearance.BorderSize=0;
+
+                  transfer.Click+=(_,_)=>{
+                      V154Transfer(
+                          v154Draft.Select(x=>x.Path)
+                              .ToList());
+                  };
+
+                  footer.Controls.Add(transfer,1,0);
+
+                  layout.Controls.Add(footer,0,4);
+
+                  v154AuxPage.Controls.Add(layout);
+
+                  // MENU CONTEXTUAL AUXILIAR
+
+                  var context=new ContextMenuStrip();
+
+                  context.Items.Add(
+                      "Preescuchar",null,
+                      (_,_)=>V154Preview());
+
+                  context.Items.Add(
+                      "Subir",null,
+                      (_,_)=>V154Move(-1));
+
+                  context.Items.Add(
+                      "Bajar",null,
+                      (_,_)=>V154Move(1));
+
+                  context.Items.Add(
+                      "Quitar",null,
+                      (_,_)=>V154Remove());
+
+                  v154AuxList.ContextMenuStrip=context;
+
+                  v154AuxList.MouseDown+=(_,e)=>{
+                      v154DragIndex=v154AuxList
+                          .IndexFromPoint(e.Location);
+
+                      v154DragStart=e.Location;
+
+                      if(v154DragIndex>=0)
+                          v154AuxList.SelectedIndex=
+                              v154DragIndex;
+                  };
+
+                  v154AuxList.MouseMove+=(_,e)=>{
+                      if(e.Button!=MouseButtons.Left
+                          ||v154DragIndex<0)
+                          return;
+
+                      if(Math.Abs(e.X-v154DragStart.X)<6
+                          &&Math.Abs(e.Y-v154DragStart.Y)<6)
+                          return;
+
+                      var data=new DataObject();
+
+                      data.SetData(
+                          "DiciembreStudio.AuxIndex",
+                          v154DragIndex.ToString());
+
+                      v154AuxList.DoDragDrop(
+                          data,DragDropEffects.Move);
+
+                      v154DragIndex=-1;
+                  };
+
+                  v154AuxList.DragEnter+=(_,e)=>{
+                      V154DragEffect(e);
+                  };
+
+                  v154AuxList.DragOver+=(_,e)=>{
+                      V154DragEffect(e);
+                  };
+
+                  v154AuxList.DragDrop+=(_,e)=>{
+                      if(e.Data==null)return;
+
+                      if(e.Data.GetDataPresent(
+                          DataFormats.FileDrop))
+                      {
+                          var files=e.Data.GetData(
+                              DataFormats.FileDrop)
+                              as string[];
+
+                          if(files!=null)
+                              V154AddFiles(files);
+
+                          return;
+                      }
+
+                      if(e.Data.GetDataPresent(
+                          "DiciembreStudio.AuxIndex"))
+                      {
+                          string value=Convert.ToString(
+                              e.Data.GetData(
+                              "DiciembreStudio.AuxIndex"));
+
+                          if(!int.TryParse(value,out int from))
+                              return;
+
+                          Point target=v154AuxList.PointToClient(
+                              new Point(e.X,e.Y));
+
+                          int to=v154AuxList.IndexFromPoint(
+                              target);
+
+                          if(to<0)
+                              to=v154Draft.Count-1;
+
+                          if(from<0||from>=v154Draft.Count
+                              ||to<0||to==from)
+                              return;
+
+                          var entry=v154Draft[from];
+
+                          v154Draft.RemoveAt(from);
+
+                          v154Draft.Insert(
+                              Math.Min(to,v154Draft.Count),
+                              entry);
+
+                          V154Changed();
+
+                          v154AuxList.SelectedIndex=
+                              Math.Min(to,v154Draft.Count-1);
+                      }
+                  };
+
+                  v154AuxList.KeyDown+=(_,e)=>{
+                      if(e.KeyCode==Keys.Delete)
+                      {
+                          V154Remove();
+                          e.Handled=true;
+                      }
+                  };
+              }
+
+              void V154DragEffect(DragEventArgs e)
+              {
+                  if(e.Data==null)
+                  {
+                      e.Effect=DragDropEffects.None;
+                      return;
+                  }
+
+                  if(e.Data.GetDataPresent(
+                      DataFormats.FileDrop))
+                      e.Effect=DragDropEffects.Copy;
+
+                  else if(e.Data.GetDataPresent(
+                      "DiciembreStudio.AuxIndex"))
+                      e.Effect=DragDropEffects.Move;
+
+                  else e.Effect=DragDropEffects.None;
+              }
+
+              IEnumerable<Control> V154Controls(Control root)
+              {
+                  foreach(Control child in root.Controls)
+                  {
+                      yield return child;
+
+                      foreach(Control nested in
+                          V154Controls(child))
+                          yield return nested;
+                  }
+              }
+
+              void V154PlaceQuickButtons()
+              {
+                  // UBICAR ACCESOS JUNTO A ELIMINAR SILENCIOS
+                  // SOLO CUANDO EXISTE ESPACIO SUFICIENTE
+
+                  var check=V154Controls(this)
+                      .OfType<CheckBox>()
+                      .FirstOrDefault(x=>
+                          x.Text.IndexOf(
+                              "Eliminar silencios",
+                              StringComparison.OrdinalIgnoreCase)
+                          >=0);
+
+                  if(check!=null
+                      &&check.Parent is FlowLayoutPanel flow
+                      &&flow.Controls.GetChildIndex(check)
+                          ==flow.Controls.Count-1
+                      &&flow.ClientSize.Width-check.Right>230
+                      &&flow.ClientSize.Height-check.Top>=34
+                      &&!flow.GetFlowBreak(check))
+                  {
+                      V154Button(flow,
+                          "ABRIR LISTA",
+                          V154OpenActive,105);
+
+                      V154Button(flow,
+                          "GUARDAR LISTA",
+                          V154SaveActive,115);
+
+                      return;
+                  }
+
+                  // UBICACION ALTERNATIVA SEGURA:
+                  // BARRA SUPERIOR DE CONFIGURACION
+
+                  if(MainMenuStrip!=null)
+                  {
+                      var open=new ToolStripMenuItem(
+                          "ABRIR LISTA");
+
+                      open.ForeColor=Color.LightSkyBlue;
+
+                      open.Alignment=
+                          ToolStripItemAlignment.Right;
+
+                      open.Click+=(_,_)=>V154OpenActive();
+
+                      var save=new ToolStripMenuItem(
+                          "GUARDAR LISTA");
+
+                      save.ForeColor=Color.LightSkyBlue;
+
+                      save.Alignment=
+                          ToolStripItemAlignment.Right;
+
+                      save.Click+=(_,_)=>V154SaveActive();
+
+                      MainMenuStrip.Items.Add(save);
+                      MainMenuStrip.Items.Add(open);
+                  }
+              }
+
+              void V154OpenActive()
+              {
+                  if(v154Tabs.SelectedTab==v154AuxPage)
+                  {
+                      V154OpenAux();
+                      return;
+                  }
+
+                  var paths=V154ChooseList();
+
+                  if(paths!=null)
+                      V154Transfer(paths);
+              }
+
+              void V154SaveActive()
+              {
+                  if(v154Tabs.SelectedTab==v154AuxPage)
+                      V154SaveAux();
+
+                  else
+                      V142SavePlaylist();
+              }
+
+              void V154PickMusic()
+              {
+                  using var dialog=new OpenFileDialog
+                  {
+                      Multiselect=true,
+                      Filter=
+                        "Musica|*.mp3;*.wav;*.ogg;*.opus;"+
+                        "*.flac;*.m4a;*.aac;*.wma;*.aiff",
+                      Title="Agregar a lista auxiliar"
+                  };
+
+                  if(dialog.ShowDialog(this)==DialogResult.OK)
+                      V154AddFiles(dialog.FileNames);
+              }
+
+              string V154ResolveFolderItem(object item)
+              {
+                  if(item==null)return null;
+
+                  var candidates=new List<string>();
+
+                  if(item is string text)
+                      candidates.Add(text);
+
+                  if(item is FileInfo file)
+                      candidates.Add(file.FullName);
+
+                  var flags=System.Reflection.BindingFlags
+                      .Instance|
+                      System.Reflection.BindingFlags.Public|
+                      System.Reflection.BindingFlags.NonPublic;
+
+                  foreach(string name in new[]{
+                      "Path","FullPath","FilePath",
+                      "FullName","File","Name","Tag"
+                  })
+                  {
+                      try
+                      {
+                          var prop=item.GetType()
+                              .GetProperty(name,flags);
+
+                          if(prop!=null)
+                          {
+                              object value=prop.GetValue(item);
+
+                              if(value is string str)
+                                  candidates.Add(str);
+
+                              if(value is FileInfo info)
+                                  candidates.Add(info.FullName);
+                          }
+
+                          var field=item.GetType()
+                              .GetField(name,flags);
+
+                          if(field!=null)
+                          {
+                              object value=field.GetValue(item);
+
+                              if(value is string str)
+                                  candidates.Add(str);
+
+                              if(value is FileInfo info)
+                                  candidates.Add(info.FullName);
+                          }
+                      }
+                      catch{}
+                  }
+
+                  candidates.Add(item.ToString());
+
+                  foreach(string candidate in candidates)
+                  {
+                      try
+                      {
+                          if(V154Valid(candidate)
+                              &&!V154Command(candidate))
+                              return candidate;
+
+                          string path=System.IO.Path.Combine(
+                              folderPath??"",candidate);
+
+                          if(V154Valid(path)
+                              &&!V154Command(path))
+                              return path;
+                      }
+                      catch{}
+                  }
+
+                  return null;
+              }
+
+              void V154FromFolders()
+              {
+                  var files=new List<string>();
+
+                  foreach(object item in
+                      folderList.SelectedItems)
+                  {
+                      string path=
+                          V154ResolveFolderItem(item);
+
+                      if(path!=null)
+                          files.Add(path);
+                  }
+
+                  if(files.Count==0)
+                  {
+                      MessageBox.Show(this,
+                          "Selecciona canciones en Carpetas. "+
+                          "Si no se reconoce el archivo, "+
+                          "usa AGREGAR o arrastra desde Windows.",
+                          "Lista auxiliar");
+
+                      return;
+                  }
+
+                  V154AddFiles(files);
+              }
+
+              void V154AddFiles(IEnumerable<string> files)
+              {
+                  int added=0;
+
+                  foreach(string path in files)
+                  {
+                      if(!V154Valid(path)
+                          ||V154Command(path))
+                          continue;
+
+                      v154Draft.Add(new V154Entry
+                      {
+                          Path=System.IO.Path.GetFullPath(path)
+                      });
+
+                      added++;
+                  }
+
+                  if(added==0)return;
+
+                  V154Changed();
+
+                  v154AuxList.SelectedIndex=
+                      v154Draft.Count-1;
+              }
+
+              void V154AddCommand(string command)
+              {
+                  if(!V154Command(command))return;
+
+                  int selected=v154AuxList.SelectedIndex;
+
+                  int index=selected>=0
+                      ?selected+1:v154Draft.Count;
+
+                  v154Draft.Insert(index,new V154Entry
+                  {
+                      Path=command,
+                      Seconds=0
+                  });
+
+                  V154Changed();
+
+                  v154AuxList.SelectedIndex=index;
+              }
+
+              void V154Move(int direction)
+              {
+                  int index=v154AuxList.SelectedIndex;
+
+                  int to=index+direction;
+
+                  if(index<0||to<0||to>=v154Draft.Count)
+                      return;
+
+                  var entry=v154Draft[index];
+
+                  v154Draft.RemoveAt(index);
+
+                  v154Draft.Insert(to,entry);
+
+                  V154Changed();
+
+                  v154AuxList.SelectedIndex=to;
+              }
+
+              void V154Remove()
+              {
+                  int index=v154AuxList.SelectedIndex;
+
+                  if(index<0||index>=v154Draft.Count)
+                      return;
+
+                  v154Draft.RemoveAt(index);
+
+                  V154Changed();
+
+                  if(v154Draft.Count>0)
+                      v154AuxList.SelectedIndex=
+                          Math.Min(index,v154Draft.Count-1);
+              }
+
+              void V154ClearAux()
+              {
+                  if(MessageBox.Show(this,
+                      "Vaciar solamente la lista auxiliar?",
+                      "Lista auxiliar",
+                      MessageBoxButtons.YesNo,
+                      MessageBoxIcon.Question)
+                      !=DialogResult.Yes)
+                      return;
+
+                  v154Draft.Clear();
+
+                  v154DraftName="Nueva programacion";
+
+                  V154Changed();
+              }
+
+              void V154Preview()
+              {
+                  int index=v154AuxList.SelectedIndex;
+
+                  if(index<0||index>=v154Draft.Count)
+                      return;
+
+                  string path=v154Draft[index].Path;
+
+                  if(V154Command(path))return;
+
+                  try
+                  {
+                      V151StartPrePath(path);
+                  }
+                  catch(Exception ex)
+                  {
+                      MessageBox.Show(this,ex.Message,
+                          "Preescucha");
+                  }
+              }
+
+              void V154Redraw()
+              {
+                  if(v154AuxList==null)return;
+
+                  int selected=v154AuxList.SelectedIndex;
+                  int top=v154AuxList.TopIndex;
+
+                  v154AuxList.BeginUpdate();
+
+                  try
+                  {
+                      v154AuxList.Items.Clear();
+
+                      foreach(var entry in v154Draft)
+                          v154AuxList.Items.Add(entry);
+
+                      if(v154Draft.Count>0)
+                      {
+                          v154AuxList.TopIndex=Math.Min(
+                              top,v154Draft.Count-1);
+
+                          if(selected>=0)
+                              v154AuxList.SelectedIndex=
+                                  Math.Min(selected,
+                                      v154Draft.Count-1);
+                      }
+                  }
+                  finally
+                  {
+                      v154AuxList.EndUpdate();
+                  }
+
+                  V154UpdateStats();
+              }
+
+              void V154UpdateStats()
+              {
+                  if(v154Stats==null)return;
+
+                  int count=v154Draft.Count(
+                      x=>!V154Command(x.Path));
+
+                  double seconds=v154Draft
+                      .Where(x=>x.Seconds.HasValue
+                          &&x.Seconds.Value>0)
+                      .Sum(x=>x.Seconds.Value);
+
+                  string time=TimeSpan.FromSeconds(
+                      seconds).ToString(@"hh\:mm\:ss");
+
+                  bool pending=v154Draft.Any(
+                      x=>!x.Seconds.HasValue
+                          &&!V154Command(x.Path));
+
+                  v154Stats.Text=v154DraftName+
+                      "\n"+count+" pistas | "+time+
+                      (pending?" + calculando":"")+
+                      (v154SaveError.Length>0
+                          ?" | Error de guardado":"");
+              }
+
+              async void V154ScanDurations()
+              {
+                  if(v154Reading)return;
+
+                  v154Reading=true;
+
+                  try
+                  {
+                      while(!IsDisposed&&!closing)
+                      {
+                          var pending=v154Draft
+                              .Where(x=>!x.Seconds.HasValue
+                                  &&!V154Command(x.Path))
+                              .Take(12).ToArray();
+
+                          if(pending.Length==0)
+                              break;
+
+                          var values=await Task.Run(()=>{
+                              var result=new double[
+                                  pending.Length];
+
+                              for(int i=0;i<pending.Length;i++)
+                              {
+                                  result[i]=-1;
+
+                                  try
+                                  {
+                                      object raw=
+                                          ReadPlaylistDuration(
+                                              pending[i].Path);
+
+                                      double duration=
+                                          raw is TimeSpan span
+                                          ?span.TotalSeconds
+                                          :Convert.ToDouble(raw);
+
+                                      if(double.IsFinite(duration)
+                                          &&duration>=0)
+                                          result[i]=duration;
+                                  }
+                                  catch{}
+                              }
+
+                              return result;
+                          });
+
+                          if(IsDisposed||closing)
+                              return;
+
+                          for(int i=0;i<pending.Length;i++)
+                              pending[i].Seconds=values[i];
+
+                          V154Redraw();
+                      }
+                  }
+                  catch{}
+                  finally
+                  {
+                      v154Reading=false;
+                  }
+              }
+
+              void V154WriteM3U(
+                  string file,
+                  IEnumerable<string> paths)
+              {
+                  string directory=System.IO.Path
+                      .GetDirectoryName(file);
+
+                  if(!string.IsNullOrEmpty(directory))
+                      Directory.CreateDirectory(directory);
+
+                  string temp=file+".tmp";
+
+                  File.WriteAllLines(
+                      temp,
+                      new[]{"#EXTM3U"}.Concat(paths),
+                      new System.Text.UTF8Encoding(false));
+
+                  File.Move(temp,file,true);
+              }
+
+              List<string> V154ReadM3U(
+                  string file,out int missing)
+              {
+                  var paths=new List<string>();
+
+                  missing=0;
+
+                  string directory=System.IO.Path
+                      .GetDirectoryName(
+                          System.IO.Path.GetFullPath(file));
+
+                  foreach(string line in File.ReadLines(file))
+                  {
+                      string path=line.Trim().Trim('"');
+
+                      if(path.Length==0
+                          ||path.StartsWith("#"))
+                          continue;
+
+                      if(V154Command(path))
+                      {
+                          paths.Add(path);
+                          continue;
+                      }
+
+                      try
+                      {
+                          if(!System.IO.Path.IsPathRooted(path))
+                              path=System.IO.Path.Combine(
+                                  directory,path);
+
+                          if(V154Valid(path))
+                              paths.Add(
+                                  System.IO.Path.GetFullPath(path));
+
+                          else missing++;
+                      }
+                      catch
+                      {
+                          missing++;
+                      }
+                  }
+
+                  return paths;
+              }
+
+              void V154AutoSave()
+              {
+                  try
+                  {
+                      V154WriteM3U(
+                          V154AutoFile(),
+                          v154Draft.Select(x=>x.Path));
+
+                      v154SaveError="";
+                  }
+                  catch(Exception ex)
+                  {
+                      v154SaveError=ex.Message;
+                  }
+              }
+
+              void V154Changed()
+              {
+                  V154AutoSave();
+
+                  V154Redraw();
+
+                  V154ScanDurations();
+              }
+
+              List<string> V154ChooseList()
+              {
+                  using var dialog=new OpenFileDialog
+                  {
+                      Filter=
+                          "Listas M3U|*.m3u8;*.m3u",
+                      Title="Abrir programacion"
+                  };
+
+                  if(dialog.ShowDialog(this)
+                      !=DialogResult.OK)
+                      return null;
+
+                  try
+                  {
+                      int missing;
+
+                      var paths=V154ReadM3U(
+                          dialog.FileName,out missing);
+
+                      if(missing>0)
+                          MessageBox.Show(this,
+                              missing+
+                              " archivos no encontrados "+
+                              "o incompatibles.",
+                              "Abrir lista");
+
+                      return paths;
+                  }
+                  catch(Exception ex)
+                  {
+                      MessageBox.Show(this,ex.Message,
+                          "Error al abrir lista");
+
+                      return null;
+                  }
+              }
+
+              void V154OpenAux()
+              {
+                  var paths=V154ChooseList();
+
+                  if(paths==null)return;
+
+                  if(v154Draft.Count>0
+                      &&MessageBox.Show(this,
+                          "Reemplazar el borrador auxiliar?",
+                          "Lista auxiliar",
+                          MessageBoxButtons.YesNo,
+                          MessageBoxIcon.Question)
+                          !=DialogResult.Yes)
+                      return;
+
+                  v154Draft.Clear();
+
+                  foreach(string path in paths)
+                      v154Draft.Add(new V154Entry
+                      {
+                          Path=path
+                      });
+
+                  v154DraftName="Lista auxiliar cargada";
+
+                  V154Changed();
+              }
+
+              void V154SaveAux()
+              {
+                  using var dialog=new SaveFileDialog
+                  {
+                      Filter="Lista M3U8|*.m3u8",
+                      DefaultExt="m3u8",
+                      AddExtension=true,
+                      FileName="Programacion auxiliar.m3u8",
+                      Title="Guardar programacion auxiliar"
+                  };
+
+                  if(dialog.ShowDialog(this)
+                      !=DialogResult.OK)
+                      return;
+
+                  try
+                  {
+                      V154WriteM3U(
+                          dialog.FileName,
+                          v154Draft.Select(x=>x.Path));
+
+                      v154DraftName=System.IO.Path
+                          .GetFileName(dialog.FileName);
+
+                      V154UpdateStats();
+                  }
+                  catch(Exception ex)
+                  {
+                      MessageBox.Show(this,ex.Message,
+                          "Error al guardar");
+                  }
+              }
+
+              void V154Transfer(List<string> paths)
+              {
+                  if(paths==null||paths.Count==0)
+                  {
+                      MessageBox.Show(this,
+                          "La lista esta vacia.",
+                          "Programacion");
+                      return;
+                  }
+
+                  var mode=MessageBox.Show(this,
+                      "SI: Agregar al final de Principal.\n\n"+
+                      "NO: Reemplazar las canciones pendientes "+
+                      "conservando las pistas activas "+
+                      "y la siguiente ya cargada.\n\n"+
+                      "CANCELAR: No modificar nada.",
+                      "Enviar a lista principal",
+                      MessageBoxButtons.YesNoCancel,
+                      MessageBoxIcon.Question);
+
+                  if(mode==DialogResult.Cancel)
+                      return;
+
+                  if(paths.Any(V154Command))
+                  {
+                      if(MessageBox.Show(this,
+                          "La lista contiene comandos STOP "+
+                          "o FIN STREAM que podran ejecutarse "+
+                          "al aire. Deseas continuar?",
+                          "Confirmar comandos",
+                          MessageBoxButtons.YesNo,
+                          MessageBoxIcon.Warning)
+                          !=DialogResult.Yes)
+                          return;
+                  }
+
+                  var valid=paths.Where(V154Valid).ToList();
+
+                  if(valid.Count==0)
+                      return;
+
+                  // NO SE REINICIA EL AUDIO
+                  // NO SE LLAMA A STARTSONG
+                  // NO SE TOCAN EL STREAM NI EL CROSSFADE
+
+                  lock(audio.Sync)
+                  {
+                      if(mode==DialogResult.No)
+                      {
+                          songs.Clear();
+
+                          if(currentSong!=null)
+                              songs.Add(currentSong);
+
+                          if(nextSong!=null
+                              &&!ReferenceEquals(
+                                  currentSong,nextSong))
+                              songs.Add(nextSong);
+                      }
+
+                      foreach(string path in valid)
+                          songs.Add(new Song(path));
+                  }
+
+                  RefreshLists();
+
+                  Save();
+
+                  MessageBox.Show(this,
+                      valid.Count+
+                      " elementos enviados a Principal.\n"+
+                      "La lista auxiliar se conserva.",
+                      "Programacion musical");
+              }
+
+          """
+
+          pattern=r'void\s+V153InstallNavigation\s*\('
+
+          match=re.search(pattern,s)
+
+          if not match:
+              raise RuntimeError(
+                  "No se encontro navegacion 1.5.3"
+              )
+
+          s=s[:match.start()]+methods+s[match.start():]
+
+          p.write_text(s,encoding="utf-8")
+
+          p=Path("pc/DiciembreStudio.csproj")
+
+          s=p.read_text(encoding="utf-8-sig")
+
+          s=s.replace(
+              "<Version>1.5.3</Version>",
+              "<Version>1.5.4</Version>"
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          print("Studio 1.5.4 preparado")
+          '@ | Set-Content patch_pc154.py -Encoding UTF8
+
+          python patch_pc154.py
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Compilar Studio PC 1.5.4
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o "$PWD/publish"
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Crear instalador PC 1.5.4
+        shell: pwsh
+        run: |
+          & ./instalador154.ps1
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.5.4
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.5.4
+          path: publish/
+          if-no-files-found: error
 

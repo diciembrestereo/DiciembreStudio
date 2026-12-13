@@ -1,1 +1,86 @@
+name: Diagnostico Diciembre Mobile 091
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/diagnostico-mobile.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostico:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Recuperar codigo Android 091
+        run: |
+          python3 - <<'PY'
+          import textwrap
+          import subprocess
+          from pathlib import Path
+
+          file=Path(
+              '.github/workflows/studio-091.yml'
+          )
+
+          lines=file.read_text().splitlines()
+
+          a=next(
+              i for i,l in enumerate(lines)
+              if l.strip()==
+              '- name: Preparar Studio 0.9.1'
+          )
+
+          b=next(
+              i for i,l in enumerate(lines)
+              if l.strip()==
+              '- name: Compilar Studio 0.9.1'
+          )
+
+          code=textwrap.dedent(
+              '\n'.join(lines[a+2:b])
+          )
+
+          subprocess.run(
+              ['bash','-e'],
+              input=code+'\n',
+              text=True,
+              check=True
+          )
+
+          root=Path(
+              'app/src/main/java/com/diciembre/pro'
+          )
+
+          if not (root/'Studio.java').exists():
+              raise RuntimeError(
+                  'No se recupero Studio.java'
+              )
+
+          print('Codigo recuperado correctamente')
+
+          for p in root.rglob('*.java'):
+              print(p.name)
+
+          PY
+
+      - name: Descargar codigo recuperado
+        uses: actions/upload-artifact@v4
+        with:
+          name: Codigo-Mobile-091
+          path: app/src/main/java/com/diciembre/pro/
+          if-no-files-found: error
 

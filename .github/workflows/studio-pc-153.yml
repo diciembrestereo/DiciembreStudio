@@ -1,1 +1,544 @@
+name: Diciembre Studio PRO PC 1.5.3
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-153.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar Studio PC 1.5.2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference="Stop"
+
+          function Read-Part153($file,$start,$end) {
+            $lines=Get-Content $file -Encoding UTF8
+
+            $a=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $start
+              } | Select-Object -First 1
+
+            $b=0..($lines.Length-1) |
+              Where-Object {
+                $lines[$_].Trim() -eq $end
+              } | Select-Object -First 1
+
+            if ($null -eq $a -or $null -eq $b) {
+              throw "Paso no encontrado: $start"
+            }
+
+            return (
+              $lines[($a+3)..($b-1)] |
+              ForEach-Object {
+                $_ -replace '^ {10}', ''
+              }
+            ) -join "`n"
+          }
+
+          $file=".github/workflows/studio-pc-152.yml"
+
+          $base=Read-Part153 $file `
+            "- name: Recuperar Studio PC 1.5.1" `
+            "- name: Hora tandas y detector de silencio"
+
+          & ([scriptblock]::Create($base))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $update=Read-Part153 $file `
+            "- name: Hora tandas y detector de silencio" `
+            "- name: Compilar Studio PC 1.5.2"
+
+          & ([scriptblock]::Create($update))
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $installer=Get-Content `
+            instalador152.ps1 -Raw
+
+          $installer.Replace("1.5.2","1.5.3") |
+            Set-Content instalador153.ps1 -Encoding UTF8
+
+      - name: Organizar cabina y menu de configuracion
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import re
+
+          p=Path("pc/Program.cs")
+          s=p.read_text(encoding="utf-8-sig")
+
+          def rx(pattern,new):
+              global s
+
+              s,n=re.subn(
+                  pattern,lambda m:new,s,count=1
+              )
+
+              if n!=1:
+                  raise RuntimeError(
+                      "No encontrado: "+pattern
+                  )
+
+          # VERSION
+
+          rx(
+              r'DICIEMBRE STUDIO PRO PC 1\.5\.2',
+              "DICIEMBRE STUDIO PRO PC 1.5.3"
+          )
+
+          # ORGANIZAR PESTANAS DESPUES DE INICIAR
+
+          rx(
+              r'V152BuildEmergency\s*'
+              r'\(\s*protection152\s*\)\s*;',
+              """
+              V152BuildEmergency(protection152);
+
+              Shown+=(_,_)=>{
+                  BeginInvoke(new Action(()=>{
+                      if(!closing)
+                          V153InstallNavigation(tabs);
+                  }));
+              };
+              """
+          )
+
+          # NUEVA VENTANA DE CONFIGURACION
+          # REUTILIZA TODOS LOS CONTROLES EXISTENTES
+
+          methods=r"""
+
+              void V153InstallNavigation(
+                  TabControl primary)
+              {
+                  var keep=new HashSet<string>(
+                      StringComparer.OrdinalIgnoreCase)
+                  {
+                      "WhatsApp",
+                      "Carpetas",
+                      "Publicidad",
+                      "Servidor"
+                  };
+
+                  var names=new Dictionary<string,string>(
+                      StringComparer.OrdinalIgnoreCase)
+                  {
+                      {"Sonido",
+                       "Procesador de sonido"},
+
+                      {"Automatizacion",
+                       "Automatizacion y separadores"},
+
+                      {"Control PRO",
+                       "Control PRO y Auto DJ"},
+
+                      {"Hora",
+                       "Hora automatica"},
+
+                      {"Tandas",
+                       "Tandas publicitarias"},
+
+                      {"Proteccion",
+                       "Proteccion contra silencios"},
+
+                      {"Historial",
+                       "Historial de reproduccion"}
+                  };
+
+                  var pages=primary.TabPages
+                      .Cast<TabPage>()
+                      .ToArray();
+
+                  var advanced=pages
+                      .Where(page=>
+                          !keep.Contains(page.Text.Trim()))
+                      .ToArray();
+
+                  if(advanced.Length==0)
+                      return;
+
+                  var area=Screen.FromControl(this)
+                      .WorkingArea;
+
+                  var window=new Form
+                  {
+                      Text=
+                          "Diciembre Studio PRO - Configuracion",
+
+                      StartPosition=
+                          FormStartPosition.CenterParent,
+
+                      Size=new Size(
+                          Math.Min(850,area.Width),
+                          Math.Min(650,area.Height)),
+
+                      MinimumSize=new Size(
+                          Math.Min(500,area.Width),
+                          Math.Min(350,area.Height)),
+
+                      BackColor=Color.FromArgb(
+                          16,24,34),
+
+                      ForeColor=Color.White,
+
+                      ShowInTaskbar=false,
+
+                      AutoScaleMode=AutoScaleMode.None,
+
+                      KeyPreview=true
+                  };
+
+                  AddOwnedForm(window);
+
+                  var layout=new TableLayoutPanel
+                  {
+                      Dock=DockStyle.Fill,
+                      ColumnCount=1,
+                      RowCount=3,
+                      Margin=new Padding(0),
+                      Padding=new Padding(5)
+                  };
+
+                  layout.RowStyles.Add(
+                      new RowStyle(
+                          SizeType.Absolute,42));
+
+                  layout.RowStyles.Add(
+                      new RowStyle(
+                          SizeType.Percent,100));
+
+                  layout.RowStyles.Add(
+                      new RowStyle(
+                          SizeType.Absolute,44));
+
+                  var title=new Label
+                  {
+                      Text="CONFIGURACION GENERAL",
+
+                      Dock=DockStyle.Fill,
+
+                      Font=new Font(
+                          "Segoe UI",14,
+                          FontStyle.Bold),
+
+                      ForeColor=Color.FromArgb(
+                          255,200,100),
+
+                      TextAlign=
+                          ContentAlignment.MiddleLeft
+                  };
+
+                  layout.Controls.Add(title,0,0);
+
+                  var settingsTabs=new TabControl
+                  {
+                      Dock=DockStyle.Fill,
+
+                      Multiline=true,
+
+                      Padding=new Point(9,5)
+                  };
+
+                  layout.Controls.Add(
+                      settingsTabs,0,1);
+
+                  var footer=new FlowLayoutPanel
+                  {
+                      Dock=DockStyle.Fill,
+
+                      FlowDirection=
+                          FlowDirection.RightToLeft,
+
+                      WrapContents=false
+                  };
+
+                  layout.Controls.Add(footer,0,2);
+
+                  Btn(
+                      footer,
+                      "VOLVER A CABINA",
+                      ()=>window.Hide(),
+                      green,180);
+
+                  window.Controls.Add(layout);
+
+                  // CERRAR LA VENTANA SIN DESTRUIR
+                  // LOS CONTROLES NI SUS AJUSTES
+
+                  window.FormClosing+=(_,e)=>{
+                      if(e.CloseReason==
+                          CloseReason.UserClosing
+                          &&!closing)
+                      {
+                          e.Cancel=true;
+                          window.Hide();
+                      }
+                  };
+
+                  // CONSERVAR LOS ATAJOS PRIORITARIOS
+
+                  window.KeyDown+=(_,e)=>{
+                      if(e.Modifiers==Keys.None&&
+                          V151IsShortcut(e.KeyCode))
+                      {
+                          V151Action(e.KeyCode);
+
+                          e.Handled=true;
+                          e.SuppressKeyPress=true;
+                      }
+
+                      if(e.KeyCode==Keys.Escape)
+                      {
+                          window.Hide();
+
+                          e.Handled=true;
+                      }
+                  };
+
+                  // NUEVO MENU SUPERIOR
+
+                  var menuBar=MainMenuStrip;
+
+                  if(menuBar==null)
+                  {
+                      menuBar=new MenuStrip
+                      {
+                          Dock=DockStyle.Top,
+
+                          AutoSize=true,
+
+                          GripStyle=
+                              ToolStripGripStyle.Hidden,
+
+                          BackColor=Color.FromArgb(
+                              26,38,52),
+
+                          ForeColor=Color.White
+                      };
+
+                      Controls.Add(menuBar);
+
+                      Controls.SetChildIndex(
+                          menuBar,
+                          Controls.Count-1);
+
+                      MainMenuStrip=menuBar;
+                  }
+
+                  var settings=new ToolStripMenuItem
+                  {
+                      Text="⚙ CONFIGURACION",
+
+                      Alignment=
+                          ToolStripItemAlignment.Right,
+
+                      ForeColor=Color.FromArgb(
+                          255,210,125)
+                  };
+
+                  menuBar.Items.Add(settings);
+
+                  // ABRIR PESTANA SELECCIONADA
+
+                  void OpenPage(TabPage page)
+                  {
+                      if(closing||
+                          window.IsDisposed)
+                          return;
+
+                      settingsTabs.SelectedTab=page;
+
+                      if(!window.Visible)
+                          window.Show();
+
+                      if(window.WindowState==
+                          FormWindowState.Minimized)
+                      {
+                          window.WindowState=
+                              FormWindowState.Normal;
+                      }
+
+                      window.Activate();
+                  }
+
+                  // MOVER SOLO PESTANAS AVANZADAS
+                  // SIN RECREAR SUS CONTROLES
+
+                  primary.SuspendLayout();
+
+                  settingsTabs.SuspendLayout();
+
+                  try
+                  {
+                      foreach(var page in advanced)
+                      {
+                          string original=
+                              page.Text.Trim();
+
+                          primary.TabPages.Remove(page);
+
+                          settingsTabs.TabPages.Add(page);
+
+                          string caption=
+                              names.TryGetValue(
+                                  original,out string value)
+                              ?value:original;
+
+                          var item=new ToolStripMenuItem
+                          {
+                              Text=caption,
+
+                              ForeColor=Color.Black
+                          };
+
+                          TabPage target=page;
+
+                          item.Click+=(_,_)=>{
+                              OpenPage(target);
+                          };
+
+                          settings.DropDownItems.Add(item);
+                      }
+                  }
+                  finally
+                  {
+                      settingsTabs.ResumeLayout();
+
+                      primary.ResumeLayout();
+                  }
+
+                  settings.DropDownItems.Add(
+                      new ToolStripSeparator());
+
+                  // ACCESO DIRECTO A CONSOLA FLOTANTE
+
+                  var floating=new ToolStripMenuItem(
+                      "Abrir consola flotante");
+
+                  floating.ForeColor=Color.Black;
+
+                  floating.Click+=(_,_)=>{
+                      V15OpenFloating();
+                  };
+
+                  settings.DropDownItems.Add(floating);
+
+                  // ACCESO DIRECTO A PANTALLA COMPLETA
+
+                  var full=new ToolStripMenuItem(
+                      "Pantalla completa - F11");
+
+                  full.ForeColor=Color.Black;
+
+                  full.Click+=(_,_)=>{
+                      V15FullScreenToggle();
+                  };
+
+                  settings.DropDownItems.Add(full);
+
+                  // MANTENER WHATSAPP COMO PESTANA PRINCIPAL
+
+                  var whatsapp=primary.TabPages
+                      .Cast<TabPage>()
+                      .FirstOrDefault(page=>
+                          page.Text=="WhatsApp");
+
+                  if(whatsapp!=null)
+                      primary.SelectedTab=whatsapp;
+
+                  primary.Multiline=false;
+
+                  PerformLayout();
+              }
+
+              void TickStudio152Base()
+          """
+
+          rx(
+              r'void\s+TickStudio152Base\s*\(\s*\)',
+              methods
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          # VERSION DEL PROYECTO
+
+          p=Path("pc/DiciembreStudio.csproj")
+
+          s=p.read_text(encoding="utf-8-sig")
+
+          s=s.replace(
+              "<Version>1.5.2</Version>",
+              "<Version>1.5.3</Version>"
+          )
+
+          p.write_text(s,encoding="utf-8")
+
+          print("Studio PC 1.5.3 preparado")
+          '@ | Set-Content patch_pc153.py -Encoding UTF8
+
+          python patch_pc153.py
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Compilar Studio PC 1.5.3
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o "$PWD/publish"
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Crear instalador PC 1.5.3
+        shell: pwsh
+        run: |
+          & ./instalador153.ps1
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.5.3
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.5.3
+          path: publish/
+          if-no-files-found: error
 

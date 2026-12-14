@@ -1,1 +1,388 @@
+name: Diciembre Studio PRO PC 1.6.6
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-166.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar fuentes completas 1.6.5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import subprocess, sys
+          lines=Path('.github/workflows/studio-pc-165.yml').read_text(encoding='utf-8-sig').splitlines()
+          for filename in ('recuperar164.py','patch165.py'):
+              b=next(i for i,line in enumerate(lines) if line.strip().startswith("'@ | Set-Content "+filename+" "))
+              a=max(i for i in range(b) if lines[i].strip()=="@'")
+              script='\n'.join(line[10:] for line in lines[a+1:b])+'\n'
+              Path(filename).write_text(script,encoding='utf-8')
+              subprocess.run([sys.executable,filename],check=True)
+          print('Fuentes 1.6.5 recuperadas')
+          '@ | Set-Content recuperar165.py -Encoding UTF8
+          python recuperar165.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Aplicar paneles ajustables y lista estable 1.6.6
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          p=Path('pc/Program.cs'); s=p.read_text(encoding='utf-8-sig')
+          def change(a,b):
+           global s
+           assert s.count(a)==1,(a[:100],s.count(a))
+           s=s.replace(a,b,1)
+          def section(start,end,new):
+           global s
+           a=s.index(start); b=s.index(end,a+len(start)); s=s[:a]+new+s[b:]
+          change('Text = "DICIEMBRE STUDIO PRO PC 1.6.5";', 'Text = "DICIEMBRE STUDIO PRO PC 1.6.6";')
+          change('    public bool V142Follow {get;set;}=false;', '''    public bool V142Follow {get;set;}=false;
+              public double V166LeftRatio {get;set;}=0.72;
+              public int V166EffectsWidth {get;set;}=210;
+              public double V166DurationRatio {get;set;}=0.76;
+              public bool V166ToolsHidden {get;set;}=false;''')
+          change('''            Width = 1200,
+                      SplitterDistance = 830,
+                      SplitterWidth=6,
+                      BackColor = dark''','''            Size = new Size(1200,480),
+                      SplitterWidth=8,
+                      SplitterDistance = 830,
+                      Panel1MinSize=400,
+                      Panel2MinSize=200,
+                      BackColor = Color.FromArgb(76,101,130)''')
+          change('''        // 1.6.5: lista y cartuchera central, independientes del panel de herramientas.
+                  var left = new TableLayoutPanel
+                  {
+                      Dock = DockStyle.Fill,
+                      RowCount = 2,
+                      ColumnCount = 2,
+                      BackColor = dark
+                  };
+                  left.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+                  left.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,180));''','''        // 1.6.6: separadores reales, sin columnas fijas que recorten los pads.
+                  var left = new TableLayoutPanel
+                  {
+                      Dock = DockStyle.Fill,
+                      RowCount = 2,
+                      ColumnCount = 1,
+                      BackColor = dark,
+                      Margin=new Padding(0),Padding=new Padding(0)
+                  };
+                  left.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));''')
+          change('''        left.Controls.Add(musicButtons,0,0);
+                  left.SetColumnSpan(musicButtons,2);
+          
+                  musicList = NewList();''','''        left.Controls.Add(musicButtons,0,0);
+          
+                  v166EffectsSplit=new SplitContainer
+                  {
+                      Dock=DockStyle.Fill,
+                      Margin=new Padding(0),
+                      Size=new Size(820,420),
+                      SplitterWidth=8,
+                      SplitterDistance=602,
+                      Panel1MinSize=210,
+                      Panel2MinSize=145,
+                      FixedPanel=FixedPanel.Panel2,
+                      BackColor=Color.FromArgb(76,101,130)
+                  };
+                  v166EffectsSplit.Panel1.BackColor=dark;
+                  v166EffectsSplit.Panel2.BackColor=dark;
+                  left.Controls.Add(v166EffectsSplit,0,1);
+                  musicList = NewList();''')
+          change('''    musicList.SelectedIndexChanged+=(_,_)=>{
+                  V142ShowMark();
+              };''','''    musicList.SelectedIndexChanged+=(_,_)=>{
+                  if(!v166SyncingList)V142ShowMark();
+              };''')
+          change('        left.Controls.Add(musicList,0,1);','        v166EffectsSplit.Panel1.Controls.Add(musicList);')
+          section('        left.Controls.Add(padsHost,1,1);','        var tabs = new TabControl', '''        padsHost.Margin=new Padding(0);
+                  v166EffectsSplit.Panel2.Controls.Add(padsHost);
+          
+                  // Guardar las preferencias al mover los separadores, sin tocar el audio.
+                  split.SplitterMoved+=(_,_)=>{
+                      if(!v166LayoutReady||v166ApplyingLayout||split.Panel2Collapsed)return;
+                      config.V166LeftRatio=split.SplitterDistance/(double)Math.Max(1,split.ClientSize.Width);
+                  };
+                  v166EffectsSplit.SplitterMoved+=(_,_)=>{
+                      if(!v166LayoutReady||v166ApplyingLayout)return;
+                      config.V166EffectsWidth=v166EffectsSplit.Panel2.ClientSize.Width;
+                  };
+                  // El contenido de los dos paneles queda recortado por sus propios bordes.
+                  // Las 12 celdas conservan Dock=Fill y se ajustan al ancho y a la altura.
+          
+          ''')
+          change('''            V164SetSplit(.70);
+                      tabs.Multiline=true;
+                      FitMusicToolbar();''','''            V166RestoreLayout();
+                      tabs.Multiline=true;
+                      FitMusicToolbar();''')
+          change('''    int v164LastSplit=-1;
+              long v164WaveTick;''','''    int v164LastSplit=-1;
+              long v164WaveTick;
+              SplitContainer v166EffectsSplit;
+              Panel v166Headings;
+              bool v166LayoutReady,v166ApplyingLayout,v166SyncingList;
+              bool v166DragDuration;
+          
+              void V166RestoreLayout()
+              {
+                  if(studioSplit==null||v166EffectsSplit==null)return;
+                  v166ApplyingLayout=true;
+                  try
+                  {
+                      studioSplit.Panel2Collapsed=false;
+                      V164SetSplit(config.V166LeftRatio);
+                      v164LastSplit=studioSplit.SplitterDistance;
+                      studioSplit.Panel2Collapsed=config.V166ToolsHidden;
+                      v164Expand.Text=config.V166ToolsHidden?"VER HERRAMIENTAS":"AMPLIAR LISTA";
+                      studioSplit.PerformLayout();
+                      v166EffectsSplit.Parent?.PerformLayout();
+                      int w=v166EffectsSplit.ClientSize.Width;
+                      int min=v166EffectsSplit.Panel1MinSize;
+                      int max=w-v166EffectsSplit.Panel2MinSize-v166EffectsSplit.SplitterWidth;
+                      if(max>=min)
+                          v166EffectsSplit.SplitterDistance=Math.Clamp(w-v166EffectsSplit.SplitterWidth-config.V166EffectsWidth,min,max);
+                  }
+                  finally {v166ApplyingLayout=false;v166LayoutReady=true;}
+                  v166Headings?.Invalidate();
+                  musicList?.Invalidate();
+              }
+          
+              void V166ResetLayout()
+              {
+                  config.V166LeftRatio=0.72;
+                  config.V166EffectsWidth=210;
+                  config.V166DurationRatio=0.76;
+                  config.V166ToolsHidden=false;
+                  oldSplitDistance=-1;
+                  V166RestoreLayout();
+                  Save();
+              }
+          
+              int V166DurationX(int width)
+              {
+                  double ratio=double.IsFinite(config.V166DurationRatio)?Math.Clamp(config.V166DurationRatio,0.35,0.95):0.76;
+                  int max=Math.Max(90,width-62);
+                  return Math.Clamp((int)(width*ratio),Math.Min(160,max),max);
+              }
+          
+              void V166PaintHeadings(object sender,PaintEventArgs e)
+              {
+                  int w=Math.Min(v166Headings.ClientSize.Width,musicList.ClientSize.Width);
+                  int x=V166DurationX(w);
+                  int h=v166Headings.ClientSize.Height;
+                  var flags=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis;
+                  TextRenderer.DrawText(e.Graphics,"HORA",v166Headings.Font,new Rectangle(9,0,70,h),Color.LightSkyBlue,flags);
+                  TextRenderer.DrawText(e.Graphics,"ARTISTA / CANCIÓN",v166Headings.Font,new Rectangle(88,0,Math.Max(1,x-94),h),Color.LightSkyBlue,flags);
+                  TextRenderer.DrawText(e.Graphics,"DUR.",v166Headings.Font,new Rectangle(x+3,0,55,h),Color.LightSkyBlue,flags|TextFormatFlags.Right);
+                  using var pen=new Pen(Color.FromArgb(118,151,185));
+                  e.Graphics.DrawLine(pen,x,3,x,Math.Max(3,h-3));
+              }
+          
+              void V166SetupHeadings(Panel headings)
+              {
+                  v166Headings=headings;
+                  headings.Paint+=V166PaintHeadings;
+                  headings.MouseDown+=(_,e)=>{
+                      if(e.Button!=MouseButtons.Left)return;
+                      int w=Math.Min(headings.ClientSize.Width,musicList.ClientSize.Width);
+                      if(Math.Abs(e.X-V166DurationX(w))>10)return;
+                      v166DragDuration=true;
+                      headings.Capture=true;
+                  };
+                  headings.MouseMove+=(_,e)=>{
+                      int w=Math.Min(headings.ClientSize.Width,musicList.ClientSize.Width);
+                      if(w<1)return;
+                      headings.Cursor=v166DragDuration||Math.Abs(e.X-V166DurationX(w))<=10?Cursors.VSplit:Cursors.Default;
+                      if(!v166DragDuration)return;
+                      config.V166DurationRatio=Math.Clamp(e.X/(double)w,0.35,0.95);
+                      headings.Invalidate();musicList.Invalidate();
+                  };
+                  headings.MouseUp+=(_,e)=>{
+                      if(!v166DragDuration)return;
+                      v166DragDuration=false;headings.Capture=false;Save();
+                  };
+                  headings.MouseCaptureChanged+=(_,_)=>{v166DragDuration=false;};
+                  musicList.SizeChanged+=(_,_)=>headings.Invalidate();
+                  headings.SizeChanged+=(_,_)=>headings.Invalidate();
+              }''')
+          section('    void V164SetSplit(double ratio)','    void V164PreviewSelected()', '''    void V164SetSplit(double ratio)
+              {
+                  if(studioSplit==null||studioSplit.Panel2Collapsed)return;
+                  int w=studioSplit.ClientSize.Width;
+                  int min=studioSplit.Panel1MinSize;
+                  int max=w-studioSplit.Panel2MinSize-studioSplit.SplitterWidth;
+                  if(max<min)return;
+                  if(!double.IsFinite(ratio))ratio=0.72;
+                  studioSplit.SplitterDistance=Math.Clamp((int)(w*Math.Clamp(ratio,0.25,0.90)),min,max);
+              }
+          
+              void V164ToggleList()
+              {
+                  if(studioSplit==null)return;
+                  if(!studioSplit.Panel2Collapsed)
+                      config.V166LeftRatio=studioSplit.SplitterDistance/(double)Math.Max(1,studioSplit.ClientSize.Width);
+                  config.V166ToolsHidden=!studioSplit.Panel2Collapsed;
+                  V166RestoreLayout();
+                  Save();
+              }
+          
+          ''')
+          # restore duration columns in header and draw items using same shared coordinate
+          section('            var headings=new TableLayoutPanel\n','            listLayout.Controls.Add(headings,0,0);','''            var headings=new Panel
+                      {
+                          Dock=DockStyle.Fill,Margin=new Padding(0),
+                          BackColor=Color.FromArgb(38,59,82),
+                          Font=new Font("Segoe UI",8,FontStyle.Bold)
+                      };
+                      V166SetupHeadings(headings);
+          ''')
+          section('        int durationWidth=64;','        var flags=\n            TextFormatFlags.VerticalCenter|','''        int durationX=V166DurationX(e.Bounds.Width);
+                  int titleLeft=e.Bounds.Left+88;
+                  var titleBounds=new Rectangle(titleLeft,e.Bounds.Top,
+                      Math.Max(1,durationX-94),e.Bounds.Height);
+                  var durationBounds=new Rectangle(e.Bounds.Left+durationX+3,e.Bounds.Top,
+                      Math.Max(1,Math.Min(55,e.Bounds.Width-durationX-3)),e.Bounds.Height);
+          
+          ''')
+          # Only change items on structural modification; keep Song identities; mark rendering already derives current/next.
+          section('    void RefreshLists()\n','    Song Successor()','''    void RefreshLists()
+              {
+                  if(musicList==null||musicList.IsDisposed)return;
+                  bool changed=musicList.Items.Count!=songs.Count;
+                  if(!changed)
+                      for(int i=0;i<songs.Count;i++)
+                          if(!ReferenceEquals(musicList.Items[i],songs[i])){changed=true;break;}
+          
+                  if(changed)
+                  {
+                      int selected=musicList.SelectedIndex;
+                      int top=musicList.Items.Count>0?musicList.TopIndex:0;
+                      Song selectedSong=musicList.SelectedItem as Song;
+                      Song topSong=top>=0&&top<musicList.Items.Count?musicList.Items[top] as Song:null;
+                      v166SyncingList=true;
+                      musicList.BeginUpdate();
+                      try
+                      {
+                          int shared=Math.Min(musicList.Items.Count,songs.Count);
+                          for(int i=0;i<shared;i++)
+                              if(!ReferenceEquals(musicList.Items[i],songs[i]))musicList.Items[i]=songs[i];
+                          while(musicList.Items.Count>songs.Count)
+                              musicList.Items.RemoveAt(musicList.Items.Count-1);
+                          for(int i=shared;i<songs.Count;i++)musicList.Items.Add(songs[i]);
+                          int index=selectedSong==null?-1:songs.IndexOf(selectedSong);
+                          if(index<0&&selected>=0&&songs.Count>0)index=Math.Min(selected,songs.Count-1);
+                          if(musicList.SelectedIndex!=index)musicList.SelectedIndex=index;
+                          if(songs.Count>0)
+                          {
+                              int newTop=topSong==null?-1:songs.IndexOf(topSong);
+                              if(newTop<0)newTop=Math.Clamp(top,0,songs.Count-1);
+                              if(musicList.TopIndex!=newTop)musicList.TopIndex=newTop;
+                          }
+                      }
+                      finally {musicList.EndUpdate();v166SyncingList=false;}
+                      V142ShowMark();
+                      musicList.Invalidate();
+                      v166Headings?.Invalidate();
+                  }
+                  // No reconstruir la lista de publicidad si tampoco ha cambiado.
+                  var ads=commercials.Select(Path.GetFileNameWithoutExtension).ToArray();
+                  if(adList!=null&&!adList.Items.Cast<object>().Select(x=>x?.ToString()).SequenceEqual(ads))
+                  {
+                      int index=adList.SelectedIndex;
+                      adList.BeginUpdate();
+                      try
+                      {
+                          adList.Items.Clear();adList.Items.AddRange(ads);
+                          if(index>=0&&index<adList.Items.Count)adList.SelectedIndex=index;
+                      }
+                      finally {adList.EndUpdate();}
+                  }
+                  QueuePlaylistDurations();
+                  RefreshPlaylistHours();
+              }
+          
+          ''')
+          # add menu option
+          change('''        // MANTENER WHATSAPP COMO PESTANA PRINCIPAL
+          ''','''        var resetLayout=new ToolStripMenuItem("Restablecer distribución de paneles");
+                  resetLayout.ForeColor=Color.Black;
+                  resetLayout.Click+=(_,_)=>V166ResetLayout();
+                  settings.DropDownItems.Add(resetLayout);
+          
+                  // MANTENER WHATSAPP COMO PESTANA PRINCIPAL
+          ''')
+          # Invalidate header when duration or scrollbar changes. no audio edits.
+          p.write_text(s,encoding='utf-8')
+          
+          p=Path('pc/DiciembreStudio.csproj')
+          s=p.read_text(encoding='utf-8-sig')
+          assert s.count('<Version>1.6.5</Version>')==1
+          p.write_text(s.replace('<Version>1.6.5</Version>','<Version>1.6.6</Version>'),encoding='utf-8')
+          p=Path('instalador165.ps1')
+          s=p.read_text(encoding='utf-8-sig')
+          assert s.count('1.6.5')==1
+          Path('instalador166.ps1').write_text(s.replace('1.6.5','1.6.6'),encoding='utf-8')
+          Path('LEEME-1.6.6.txt').write_text('DICIEMBRE STUDIO PRO PC 1.6.6 - Windows x64\nBase: 1.6.5. Paneles independientes con dos separadores ajustables.\n- Arrastrar separador entre lista y efectos; arrastrar separador entre efectos y herramientas.\n- Los 12 efectos originales conservan sus asignaciones y se adaptan al panel.\n- Arrastrar la marca vertical junto a DUR. para cambiar el ancho de los títulos.\n- Configuración > Restablecer distribución de paneles devuelve los tamaños iniciales.\n- Los tamaños y visibilidad se guardan en settings.json al cerrar normalmente, sin alterar la configuración anterior.\n- La lista principal ya no se vacía durante los cambios de estado. Mantiene la selección y la posición de desplazamiento por identidad de pista cuando cambia el contenido. La opción de seguimiento automático existente sigue siendo opcional.\n- No se modifica el motor de audio, streaming ni las asignaciones de efectos.\n\nGitHub: crear .github/workflows/studio-pc-166.yml. Conservar studio-pc-165.yml, studio-pc-164.yml y studio-pc-11.yml.\nPruebas: conservar la versión 1.6.5 y respaldar %LOCALAPPDATA%\\DiciembreStudio. Probar fuera del aire: arrastrar ambos separadores, ampliar lista, recuperar herramientas, ajustar duración, cerrar/reabrir, revisar los 12 efectos y cambio de pista sin saltos. No se ha compilado en Windows en este entorno.\n',encoding='utf-8')
+          '@ | Set-Content patch166.py -Encoding UTF8
+          python patch166.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compilar Studio PC 1.6.6
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj -c Release -r win-x64 --self-contained true -o "$PWD/publish"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Subir fuentes completas
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.6.6-FUENTES
+          path: |
+            pc/Program.cs
+            pc/DiciembreStudio.csproj
+            instalador166.ps1
+            LEEME-1.6.6.txt
+          if-no-files-found: error
+
+      - name: Crear instalador PC 1.6.6
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./instalador166.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $files = @(Get-ChildItem -Path ./installer -Filter *.exe -File)
+          if ($files.Count -eq 0) { throw 'No se encontro ningun instalador EXE en installer/' }
+          $files | Select-Object FullName,Length | Format-Table -AutoSize
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.6.6
+          path: 'installer/*.exe'
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.6.6
+          path: 'publish/'
+          if-no-files-found: error
 

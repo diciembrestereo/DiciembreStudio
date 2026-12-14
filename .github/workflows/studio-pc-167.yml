@@ -49,7 +49,7 @@ jobs:
               assert s.count(a)==1,(a[:80],s.count(a))
               s=s.replace(a,b,1)
           change('Text = "DICIEMBRE STUDIO PRO PC 1.6.6";','Text = "DICIEMBRE STUDIO PRO PC 1.6.7";')
-          change('Btn(musicButtons,"PREESCUCHA",V164PreviewSelected,blue,103);\n','')
+          change('        Btn(musicButtons,"PREESCUCHA",V164PreviewSelected,blue,103);\n','')
           change('SplitterDistance=602,','SplitterDistance=626,')
           change('Panel2MinSize=145,','Panel2MinSize=128,')
           change('padsHost.RowStyles.Add(new RowStyle(SizeType.Absolute,25));','padsHost.RowStyles.Add(new RowStyle(SizeType.Absolute,22));')
@@ -57,9 +57,30 @@ jobs:
           change('var padsTitle=LabelFor("EFECTOS",10);','var padsTitle=LabelFor("EFECTOS",9);')
           change('padsTitle.Font=new Font("Segoe UI",10,FontStyle.Bold);','padsTitle.Font=new Font("Segoe UI",9,FontStyle.Bold);')
           change('var padsHint=LabelFor("Clic derecho: cargar",8);','var padsHint=LabelFor("Clic derecho: cargar",7);')
-          change('b.Margin=new Padding(3);','b.Margin=new Padding(2);')
-          change('b.Font=new Font("Segoe UI",9,FontStyle.Bold);','b.Font=new Font("Segoe UI",8,FontStyle.Bold);')
-          change('b.Padding=new Padding(2);','b.Padding=new Padding(1);')
+          # Limit changes to the original effect controls, not other toolbars.
+          a=s.index('        var padsHost=new TableLayoutPanel')
+          z=s.index('        // Guardar las preferencias al mover los separadores',a)
+          pads=s[a:z]
+          def pad_change(old,new):
+              global pads
+              assert pads.count(old)==1,(old,pads.count(old))
+              pads=pads.replace(old,new,1)
+          pad_change('Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,','Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,')
+          pad_change('padsHost.RowStyles.Add(new RowStyle(SizeType.Percent,100));','padsHost.RowStyles.Add(new RowStyle(SizeType.Absolute,252));')
+          pad_change('padsHost.RowStyles.Add(new RowStyle(SizeType.Absolute,16));','padsHost.RowStyles.Add(new RowStyle(SizeType.Absolute,16));\n        padsHost.RowStyles.Add(new RowStyle(SizeType.Percent,100));')
+          pad_change('b.Margin=new Padding(3);','b.Margin=new Padding(2);')
+          pad_change('b.Font=new Font("Segoe UI",9,FontStyle.Bold);','b.Font=new Font("Segoe UI",8,FontStyle.Bold);')
+          pad_change('b.Padding=new Padding(2);','b.Padding=new Padding(1);')
+          pad_change('padsHost.Controls.Add(padGrid,0,1);','''padsHost.Controls.Add(padGrid,0,1);
+                  void FitCompactPads()
+                  {
+                      float h=Math.Min(252,Math.Max(0,padsHost.ClientSize.Height-padsHost.Padding.Vertical-38));
+                      if(padsHost.RowStyles[1].Height!=h)
+                          padsHost.RowStyles[1].Height=h;
+                  }
+                  padsHost.SizeChanged+=(_,_)=>FitCompactPads();
+                  FitCompactPads();''')
+          s=s[:a]+pads+s[z:]
           p.write_text(s,encoding='utf-8')
           p=Path('pc/DiciembreStudio.csproj')
           s=p.read_text(encoding='utf-8-sig').replace('<Version>1.6.6</Version>','<Version>1.6.7</Version>')
@@ -106,4 +127,3 @@ jobs:
             instalador167.ps1
             LEEME-1.6.7.txt
           if-no-files-found: error
-

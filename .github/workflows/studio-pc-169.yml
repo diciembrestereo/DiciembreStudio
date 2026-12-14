@@ -1,1 +1,177 @@
+name: Diciembre Studio PRO PC 1.6.9
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-169.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar fuentes completas 1.6.8
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import subprocess, sys
+          lines=Path('.github/workflows/studio-pc-168.yml').read_text(encoding='utf-8-sig').splitlines()
+          for filename in ('recuperar167.py','patch168.py'):
+              b=next(i for i,line in enumerate(lines) if line.strip().startswith("'@ | Set-Content "+filename+" "))
+              a=max(i for i in range(b) if lines[i].strip()=="@'")
+              script='\n'.join(line[10:] for line in lines[a+1:b])+'\n'
+              Path(filename).write_text(script,encoding='utf-8')
+              subprocess.run([sys.executable,filename],check=True)
+          '@ | Set-Content recuperar168.py -Encoding UTF8
+          python recuperar168.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Aplicar biblioteca musical SQLite 1.6.9
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import base64,zlib,json,hashlib
+          encoded="""
+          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
+          """
+          data=json.loads(zlib.decompress(base64.b64decode(encoded)).decode('utf-8'))
+          p=Path('pc/Program.cs'); source=p.read_text(encoding='utf-8-sig')
+          assert hashlib.sha256(source.encode()).hexdigest()==data['old'], 'La base no es 1.6.8'
+          parts=source.splitlines(keepends=True)
+          for i,j,replacement in reversed(data['ops']): parts[i:j]=[replacement]
+          result=''.join(parts)
+          assert hashlib.sha256(result.encode()).hexdigest()==data['new'], 'Parche 1.6.9 incompleto'
+          p.write_text(result,encoding='utf-8')
+          p=Path('pc/DiciembreStudio.csproj'); s=p.read_text(encoding='utf-8-sig')
+          assert '<Version>1.6.8</Version>' in s
+          s=s.replace('<Version>1.6.8</Version>','<Version>1.6.9</Version>').replace('    <PackageReference Include="TagLibSharp"','    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />\n    <PackageReference Include="TagLibSharp"')
+          p.write_text(s,encoding='utf-8')
+          Path('instalador169.ps1').write_text(Path('instalador168.ps1').read_text(encoding='utf-8-sig').replace('1.6.8','1.6.9'),encoding='utf-8')
+          Path('LEEME-1.6.9.txt').write_text(data['readme'],encoding='utf-8')
+          print('Studio 1.6.9 preparado y verificado')
+          '@ | Set-Content patch169.py -Encoding UTF8
+          python patch169.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compilar Studio PC 1.6.9
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj -c Release -r win-x64 --self-contained true -o "$PWD/publish"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Subir fuentes completas
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.6.9-FUENTES
+          path: |
+            pc/Program.cs
+            pc/DiciembreStudio.csproj
+            instalador169.ps1
+            LEEME-1.6.9.txt
+          if-no-files-found: error
+
+      - name: Crear instalador PC 1.6.9
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./instalador169.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $files = @(Get-ChildItem -Path ./installer -Filter *.exe -File)
+          if ($files.Count -eq 0) { throw 'No se encontro el instalador EXE en installer/' }
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.6.9
+          path: 'installer/*.exe'
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.6.9
+          path: 'publish/'
+          if-no-files-found: error
 

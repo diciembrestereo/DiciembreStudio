@@ -1959,3 +1959,11 @@ jobs:
           path: publish/
           if-no-files-found: error
 
+      - name: Subir codigo fuente completo
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.6.1-FUENTES
+          path: |
+            pc/
+            instalador161.ps1
+          if-no-files-found: error

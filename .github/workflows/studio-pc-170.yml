@@ -1,1 +1,319 @@
+name: Diciembre Studio PRO PC 1.7.0
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-170.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar fuentes completas 1.6.9
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import subprocess,sys
+          lines=Path('.github/workflows/studio-pc-169.yml').read_text(encoding='utf-8-sig').splitlines()
+          for filename in ('recuperar168.py','patch169.py'):
+              b=next(i for i,line in enumerate(lines) if line.strip().startswith("'@ | Set-Content "+filename+" "))
+              a=max(i for i in range(b) if lines[i].strip()=="@'")
+              script='\n'.join(line[10:] for line in lines[a+1:b])+'\n'
+              Path(filename).write_text(script,encoding='utf-8')
+              subprocess.run([sys.executable,filename],check=True)
+          '@ | Set-Content recuperar169.py -Encoding UTF8
+          python recuperar169.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Aplicar tema oscuro 1.7.0
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import hashlib
+          p=Path('pc/Program.cs'); s=p.read_text(encoding='utf-8-sig')
+          assert hashlib.sha256(s.encode()).hexdigest()=="95f4b96ba5049ebc456af8cdaab591821614a7de0ca62dffdb59c84108a27d9b", "Las fuentes de base no corresponden a 1.6.9"
+          def change(a,b):
+           global s
+           assert s.count(a)==1,(a[:80],s.count(a))
+           s=s.replace(a,b,1)
+          change('Text = "DICIEMBRE STUDIO PRO PC 1.6.9";', 'Text = "DICIEMBRE STUDIO PRO PC 1.7.0";')
+          # Custom native TabControl, keeping selection, hit-testing and keyboard behavior.
+          change('static class Program\n', '''// 1.7.0: paint only the unused native tab chrome, never page content.
+          sealed class V170DarkTabs : TabControl
+          {
+              static readonly Color Surface=Color.FromArgb(19,32,48);
+              public V170DarkTabs()
+              {
+                  BackColor=Surface;
+                  ForeColor=Color.White;
+                  ShowToolTips=true;
+              }
+              protected override void WndProc(ref Message m)
+              {
+                  int message=m.Msg;
+                  base.WndProc(ref m);
+                  if((message!=0x000F && message!=0x0318)||!IsHandleCreated||IsDisposed||Disposing)return;
+                  if(ClientSize.Width<=0||ClientSize.Height<=0)return;
+                  try
+                  {
+                      using var g=message==0x0318&&m.WParam!=IntPtr.Zero?Graphics.FromHdc(m.WParam):Graphics.FromHwnd(Handle);
+                      using var unused=new Region(ClientRectangle);
+                      unused.Exclude(DisplayRectangle);
+                      for(int i=0;i<TabCount;i++)unused.Exclude(GetTabRect(i));
+                      using var brush=new SolidBrush(Surface);
+                      g.FillRegion(brush,unused);
+                  }
+                  catch(System.ArgumentException){}
+                  catch(System.Runtime.InteropServices.ExternalException){}
+              }
+          }
+          
+          static class Program
+          ''')
+          change('var tabs = new TabControl\n','var tabs = new V170DarkTabs()\n')
+          change('v154Tabs=new TabControl\n','v154Tabs=new V170DarkTabs()\n')
+          change('var settingsTabs=new TabControl\n','var settingsTabs=new V170DarkTabs()\n')
+          # Main tab painting and dark control surfaces. No changes to page names or selection.
+          start=s.index('    void V168StyleTabs(TabControl tabs,bool auxiliary)'); end=s.index('    void V154BuildAuxiliary()',start)
+          s=s[:start]+'''    static readonly Color V170Surface=Color.FromArgb(19,32,48);
+              static readonly Color V170Input=Color.FromArgb(35,53,74);
+              static readonly Color V170Text=Color.FromArgb(235,243,251);
+          
+              [System.Runtime.InteropServices.DllImport("uxtheme.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+              static extern int SetWindowTheme(IntPtr hwnd,string app,string id);
+          
+              static void V170NativeTheme(Control control)
+              {
+                  void Apply()
+                  {
+                      if(!control.IsHandleCreated||control.IsDisposed)return;
+                      try { SetWindowTheme(control.Handle,"DarkMode_Explorer",null); } catch {}
+                  }
+                  control.HandleCreated+=(_,_)=>Apply();
+                  Apply();
+              }
+          
+              static void V170DarkPage(Control control)
+              {
+                  // The WhatsApp site keeps its own theme and session.
+                  if(control is WebView2)return;
+                  if(control is TabPage page)
+                  {
+                      page.UseVisualStyleBackColor=false;
+                      page.BackColor=V170Surface;
+                      page.ForeColor=V170Text;
+                  }
+                  else if(control is TextBoxBase text)
+                  {
+                      text.BackColor=V170Input;text.ForeColor=V170Text;
+                      text.BorderStyle=BorderStyle.FixedSingle;
+                  }
+                  else if(control is ComboBox combo)
+                  {
+                      combo.BackColor=V170Input;combo.ForeColor=V170Text;combo.FlatStyle=FlatStyle.Flat;
+                  }
+                  else if(control is NumericUpDown number)
+                  {
+                      number.BackColor=V170Input;number.ForeColor=V170Text;number.BorderStyle=BorderStyle.FixedSingle;
+                  }
+                  else if(control is TableLayoutPanel||control is FlowLayoutPanel||control is Panel||control is GroupBox)
+                  {
+                      if(control.BackColor.GetBrightness()>.60f)control.BackColor=V170Surface;
+                      if(control.ForeColor.GetBrightness()<.45f)control.ForeColor=V170Text;
+                  }
+                  else if(control is Label||control is CheckBox||control is RadioButton)
+                  {
+                      if(control.ForeColor.GetBrightness()<.45f)control.ForeColor=V170Text;
+                      if(control.BackColor.GetBrightness()>.65f)control.BackColor=V170Surface;
+                  }
+                  else if(control is ListBox list)
+                  {
+                      if(list.BackColor.GetBrightness()>.60f)list.BackColor=V170Input;
+                      list.ForeColor=V170Text;
+                      list.BorderStyle=BorderStyle.None;
+                  }
+                  if(control is ListBox||control is TextBoxBase||control is ScrollableControl)
+                      V170NativeTheme(control);
+                  foreach(Control child in control.Controls)V170DarkPage(child);
+              }
+          
+              void V168StyleTabs(TabControl tabs,bool auxiliary)
+              {
+                  if(tabs==null)return;
+                  tabs.DrawMode=TabDrawMode.OwnerDrawFixed;
+                  tabs.SizeMode=TabSizeMode.Normal;
+                  tabs.Multiline=true;
+                  tabs.Padding=new Point(15,5);
+                  tabs.ShowToolTips=true;
+                  tabs.BackColor=V170Surface;tabs.ForeColor=V170Text;
+                  void Prepare(TabPage page)
+                  {
+                      page.ToolTipText=page.Text;
+                      page.TextChanged+=(_,_)=>{page.ToolTipText=page.Text;tabs.Invalidate();};
+                      V170DarkPage(page);
+                  }
+                  foreach(TabPage page in tabs.TabPages)Prepare(page);
+                  tabs.ControlAdded+=(_,e)=>{if(e.Control is TabPage page)Prepare(page);};
+                  tabs.DrawItem+=(_,e)=>{
+                      if(e.Index<0||e.Index>=tabs.TabCount)return;
+                      var page=tabs.TabPages[e.Index];var bounds=e.Bounds;
+                      var color=V168TabColor(page);bool active=tabs.SelectedIndex==e.Index;
+                      using(var bg=new SolidBrush(V170Surface))e.Graphics.FillRectangle(bg,bounds);
+                      bounds.Inflate(-1,-1);
+                      if(bounds.Width<1||bounds.Height<1)return;
+                      using(var brush=new SolidBrush(color))e.Graphics.FillRectangle(brush,bounds);
+                      if(active){using var pen=new Pen(Color.LightSkyBlue,2);e.Graphics.DrawLine(pen,bounds.Left,bounds.Bottom-2,bounds.Right,bounds.Bottom-2);}
+                      var fore=color.GetBrightness()>.65f?Color.Black:Color.White;
+                      TextRenderer.DrawText(e.Graphics,V168TabIcon(page)+page.Text,tabs.Font,bounds,fore,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+                  };
+                  tabs.SelectedIndexChanged+=(_,_)=>tabs.Invalidate();
+                  tabs.SizeChanged+=(_,_)=>tabs.Invalidate();
+              }
+          
+          '''+s[end:]
+          # settings tab style as well, after navigation reparenting
+          change('    V168StyleTabs(primary,false);','    V168StyleTabs(primary,false);\n    V168StyleTabs(settingsTabs,false);')
+          # Scope visual browser changes to its constructor.
+          a=s.index('    sealed class V161Browser'); b=s.index('        string StateFile()',a); part=s[a:b]
+          def sub(a,b):
+           global part
+           assert part.count(a)==1,(a[:90],part.count(a))
+           part=part.replace(a,b,1)
+          sub('            state=Load();','''            state=Load();
+                      page.UseVisualStyleBackColor=false;
+                      page.BackColor=V170Surface;
+                      page.ForeColor=V170Text;''')
+          sub('                    Padding=new Padding(3)','                    Padding=new Padding(3),\n                    Margin=new Padding(0),\n                    BackColor=V170Surface')
+          sub('                    Margin=new Padding(0)\n                };','                    Margin=new Padding(0),\n                    BackColor=V170Surface\n                };')
+          sub('                Text=state.Query??""','''                Text=state.Query??"",
+                          BackColor=V170Input,
+                          ForeColor=V170Text,
+                          BorderStyle=BorderStyle.FixedSingle''')
+          sub('                Text="X",\n\n                Dock=DockStyle.Fill,','''                Text="X",
+                          FlatStyle=FlatStyle.Flat,
+                          BackColor=Color.FromArgb(45,67,92),
+                          ForeColor=V170Text,
+                          Dock=DockStyle.Fill,''')
+          sub('                    Color.LightSkyBlue,','                    Color.FromArgb(255,203,104),')
+          sub('                AutoEllipsis=true,\n\n                TextAlign=', '                AutoEllipsis=true,\n                BackColor=V170Surface,\n\n                TextAlign=')
+          sub('                IntegralHeight=false,','''                IntegralHeight=false,
+                          BorderStyle=BorderStyle.None,
+                          DrawMode=DrawMode.OwnerDrawFixed,
+                          ItemHeight=24,''')
+          sub('            layout.Controls.Add(\n                list,0,3);','''            list.ItemHeight=Math.Max(22,list.Font.Height+5);
+                      list.DrawItem+=(_,e)=>{
+                          if(e.Index<0||e.Index>=list.Items.Count)return;
+                          bool selected=(e.State&DrawItemState.Selected)!=0;
+                          Color bg=selected?Color.FromArgb(30,91,148):
+                              e.Index%2==0?Color.FromArgb(24,40,60):Color.FromArgb(29,49,73);
+                          using(var brush=new SolidBrush(bg))e.Graphics.FillRectangle(brush,e.Bounds);
+                          var item=list.Items[e.Index] as V161File;
+                          Color fg=item?.Folder==true?Color.FromArgb(255,203,104):V170Text;
+                          var rect=new Rectangle(e.Bounds.X+4,e.Bounds.Y,Math.Max(1,e.Bounds.Width-8),e.Bounds.Height);
+                          TextRenderer.DrawText(e.Graphics,list.Items[e.Index].ToString(),list.Font,rect,fg,
+                              TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis);
+                          if((e.State&DrawItemState.Focus)!=0)e.DrawFocusRectangle();
+                      };
+                      layout.Controls.Add(list,0,3);''')
+          # ToolStrip system chrome avoids light gradient; items retain colors.
+          assert part.count('                BackColor=\n                    Color.FromArgb(25,42,62),')==2
+          part=part.replace('                BackColor=\n                    Color.FromArgb(25,42,62),','                RenderMode=ToolStripRenderMode.System,\n                BackColor=\n                    Color.FromArgb(25,42,62),')
+          s=s[:a]+part+s[b:]
+          # horizontal extent for owner drawn list, on result changes only; actual scrolling stays native.
+          a=s.index('    sealed class V161Browser'); b=s.index('    //',s.index('        async void AddFolder()',a)+len('        async void AddFolder()')) if False else len(s)
+          old='                    list.Items.AddRange(shown);'
+          assert s.count(old)==1
+          change(old,'''                    list.Items.AddRange(shown);
+                              int extent=0;
+                              foreach(var item in shown)extent=Math.Max(extent,TextRenderer.MeasureText(item.ToString(),list.Font).Width+12);
+                              list.HorizontalExtent=extent;''')
+          # server fields resize on client width; keep all actions and password handling.
+          a=s.index('    void BuildConnection(TabPage page)'); b=s.index('    string[] Pick(',a); part=s[a:b]
+          sub('        Btn(p,"GUARDAR CONFIGURACION",()=>V162SaveServer(true),blue,230);','''        Btn(p,"GUARDAR CONFIGURACION",()=>V162SaveServer(true),blue,230);
+                  page.Padding=new Padding(0);
+                  p.Padding=new Padding(8);
+                  bool fitting=false;
+                  void FitServer()
+                  {
+                      if(fitting||p.IsDisposed)return;
+                      fitting=true;
+                      p.SuspendLayout();
+                      try
+                      {
+                          int available=Math.Max(80,p.ClientSize.Width-p.Padding.Horizontal-SystemInformation.VerticalScrollBarWidth-12);
+                          foreach(Control c in p.Controls)
+                          {
+                              if(c is TextBox||c is ComboBox||c is ProgressBar)c.Width=available;
+                              else if(c is NumericUpDown)c.Width=Math.Min(120,available);
+                              else if(c is CheckBox){c.AutoSize=false;c.Width=available;}
+                              else if(c is Button)c.Width=Math.Min(260,available);
+                              else if(c is Label)c.MaximumSize=new Size(available,0);
+                          }
+                      }
+                      finally {p.ResumeLayout(true);fitting=false;}
+                  }
+                  p.SizeChanged+=(_,_)=>FitServer();
+                  FitServer();''')
+          s=s[:a]+part+s[b:]
+          assert hashlib.sha256(s.encode()).hexdigest()=="d745b22b08af5bde8fd7852a029414553c96fbc1930743afdb87789e7f077ea3", 'El parche visual no coincide con las fuentes verificadas'
+          p.write_text(s,encoding='utf-8')
+          p=Path('pc/DiciembreStudio.csproj'); s=p.read_text(encoding='utf-8-sig'); assert '<Version>1.6.9</Version>' in s; p.write_text(s.replace('<Version>1.6.9</Version>','<Version>1.7.0</Version>'),encoding='utf-8')
+          Path('instalador170.ps1').write_text(Path('instalador169.ps1').read_text(encoding='utf-8-sig').replace('1.6.9','1.7.0'),encoding='utf-8')
+          Path('LEEME-1.7.0.txt').write_text('DICIEMBRE STUDIO PRO PC 1.7.0 - Windows x64\nBase: 1.6.9. Cambios visuales: fondo oscuro de pestañas, bordes y paneles; pestañas de ancho variable con iconos y nombre al pasar el ratón; carpetas con buscador oscuro, ruta amarilla y filas alternadas; servidor con campos adaptables. Barras nativas oscuras cuando Windows lo admite. WhatsApp conserva su tema propio. No modifica motor de audio, generador SQLite, perfiles, efectos ni listas. Compilar y probar en Windows antes de emitir.\n',encoding='utf-8')
+          '@ | Set-Content patch170.py -Encoding UTF8
+          python patch170.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compilar Studio PC 1.7.0
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj -c Release -r win-x64 --self-contained true -o "$PWD/publish"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Subir fuentes completas
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.7.0-FUENTES
+          path: |
+            pc/Program.cs
+            pc/DiciembreStudio.csproj
+            instalador170.ps1
+            LEEME-1.7.0.txt
+          if-no-files-found: error
+
+      - name: Crear instalador PC 1.7.0
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./instalador170.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $files = @(Get-ChildItem -Path ./installer -Filter *.exe -File)
+          if ($files.Count -eq 0) { throw 'No se encontro el instalador EXE en installer/' }
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.7.0
+          path: 'installer/*.exe'
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.7.0
+          path: 'publish/'
+          if-no-files-found: error
 

@@ -1,1 +1,252 @@
+name: Diciembre Studio PRO PC 1.6.5
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-165.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar fuentes de la version 1.6.4
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import base64, io, zipfile
+          lines = Path('.github/workflows/studio-pc-164.yml').read_text(encoding='utf-8-sig').splitlines()
+          a = next(i for i, line in enumerate(lines) if line.strip() == "@'")
+          b = next(i for i in range(a+1, len(lines)) if lines[i].strip().startswith("'@ | Set-Content studio164.b64"))
+          raw = base64.b64decode(''.join(x.strip() for x in lines[a+1:b]), validate=True)
+          with zipfile.ZipFile(io.BytesIO(raw)) as z:
+              if z.testzip() is not None:
+                  raise RuntimeError('ZIP danado')
+              for name in ('pc/Program.cs', 'pc/DiciembreStudio.csproj', 'instalador164.ps1', 'LEEME-1.6.4.txt'):
+                  Path(name).parent.mkdir(parents=True, exist_ok=True)
+                  Path(name).write_bytes(z.read(name))
+          print('Fuentes 1.6.4 recuperadas correctamente')
+          '@ | Set-Content recuperar164.py -Encoding UTF8
+          python recuperar164.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Preparar panel central de efectos 1.6.5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          p=Path('pc/Program.cs')
+          s=p.read_text(encoding='utf-8-sig')
+          def change(old,new):
+              global s
+              if s.count(old)!=1:
+                  raise RuntimeError(f'Base 1.6.4 no coincide: {old[:100]!r}, {s.count(old)}')
+              s=s.replace(old,new,1)
+          change('Text = "DICIEMBRE STUDIO PRO PC 1.6.4";', 'Text = "DICIEMBRE STUDIO PRO PC 1.6.5";')
+          change('"Studio 1.6.4"','"Studio 1.6.5"')
+          change('''            RowCount = 5,
+                      BackColor = dark,
+                      Padding = new Padding(4)''','''            RowCount = 4,
+                      BackColor = dark,
+                      Padding = new Padding(4)''')
+          change('''        root.RowStyles.Add(
+                      new RowStyle(SizeType.Absolute,86));
+          ''','')
+          change('root.Controls.Add(footer142,0,4);','root.Controls.Add(footer142,0,3);')
+          change('''        var left = new TableLayoutPanel
+                  {
+                      Dock = DockStyle.Fill,
+                      RowCount = 2,
+                      ColumnCount = 1,
+                      BackColor = dark
+                  };
+
+                  left.RowStyles.Add(''','''        // 1.6.5: lista y cartuchera central, independientes del panel de herramientas.
+                  var left = new TableLayoutPanel
+                  {
+                      Dock = DockStyle.Fill,
+                      RowCount = 2,
+                      ColumnCount = 2,
+                      BackColor = dark
+                  };
+                  left.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+                  left.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,180));
+
+                  left.RowStyles.Add(''')
+          change('''        left.Controls.Add(musicButtons,0,0);''','''        left.Controls.Add(musicButtons,0,0);
+                  left.SetColumnSpan(musicButtons,2);''')
+          change('''            Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,
+                      Margin=new Padding(0),Padding=new Padding(0),
+                      BackColor=Color.FromArgb(19,32,48)
+                  };
+                  padsHost.RowStyles.Add(new RowStyle(SizeType.Absolute,17));
+                  padsHost.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+                  var padsTitle=LabelFor("PISADORES Y VOLADORES · clic derecho para cargar",8);
+                  padsTitle.Margin=new Padding(3,0,0,0);
+                  padsHost.Controls.Add(padsTitle,0,0);''','''            Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,
+                      Margin=new Padding(2,0,2,0),Padding=new Padding(2),
+                      BackColor=Color.FromArgb(19,32,48)
+                  };
+                  padsHost.RowStyles.Add(new RowStyle(SizeType.Absolute,25));
+                  padsHost.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+                  padsHost.RowStyles.Add(new RowStyle(SizeType.Absolute,20));
+                  var padsTitle=LabelFor("EFECTOS",10);
+                  padsTitle.AutoSize=false;
+                  padsTitle.Dock=DockStyle.Fill;
+                  padsTitle.TextAlign=ContentAlignment.MiddleCenter;
+                  padsTitle.Font=new Font("Segoe UI",10,FontStyle.Bold);
+                  padsTitle.Margin=new Padding(0);
+                  padsHost.Controls.Add(padsTitle,0,0);
+                  var padsHint=LabelFor("Clic derecho: cargar",8);
+                  padsHint.AutoSize=false;
+                  padsHint.AutoEllipsis=true;
+                  padsHint.Dock=DockStyle.Fill;
+                  padsHint.TextAlign=ContentAlignment.MiddleCenter;
+                  padsHint.Margin=new Padding(0);
+                  padsHost.Controls.Add(padsHint,0,2);
+                  v165PadTips=new ToolTip { ShowAlways=true, AutoPopDelay=10000 };
+                  FormClosed+=(_,_)=>v165PadTips.Dispose();''')
+          change('''            ColumnCount = 4,
+                      RowCount = 3
+                  };
+
+                  for(int c=0;c<4;c++)
+                      padGrid.ColumnStyles.Add(
+                          new ColumnStyle(SizeType.Percent,25));
+
+                  for(int r=0;r<3;r++)
+                      padGrid.RowStyles.Add(
+                          new RowStyle(SizeType.Percent,33.33f));''','''            ColumnCount = 2,
+                      RowCount = 6,
+                      GrowStyle=TableLayoutPanelGrowStyle.FixedSize
+                  };
+
+                  for(int c=0;c<2;c++)
+                      padGrid.ColumnStyles.Add(
+                          new ColumnStyle(SizeType.Percent,50));
+
+                  for(int r=0;r<6;r++)
+                      padGrid.RowStyles.Add(
+                          new RowStyle(SizeType.Percent,100f/6));''')
+          change('''            b.Margin=new Padding(2,1,2,1);
+                      b.Font=new Font("Segoe UI",9,FontStyle.Bold);
+                      b.AutoEllipsis=true;
+
+                      b.MouseUp''','''            b.Margin=new Padding(3);
+                      b.Font=new Font("Segoe UI",9,FontStyle.Bold);
+                      b.AutoEllipsis=true;
+                      b.TextAlign=ContentAlignment.MiddleCenter;
+                      b.Padding=new Padding(2);
+
+                      b.MouseUp''')
+          change('b,new TableLayoutPanelCellPosition(i%4,i/4));','b,new TableLayoutPanelCellPosition(i%2,i/2));')
+          change('''        root.Controls.Add(padsHost,0,3);''','''        left.Controls.Add(padsHost,1,1);
+
+                  // Keep a narrow central column; adapt it to the available height and width.
+                  // The tools splitter remains independent and AMPLIAR LISTA retains all 12 pads.
+                  void FitEffectsColumn()
+                  {
+                      int w=left.ClientSize.Width;
+                      int h=left.ClientSize.Height-(int)left.RowStyles[0].Height;
+                      if(w<=0||h<=0)return;
+                      int tile=Math.Clamp((h-49)/6,65,100);
+                      int desired=tile*2+12;
+                      int available=Math.Max(92,(int)(w*0.36));
+                      float width=Math.Min(desired,available);
+                      if(left.ColumnStyles[1].Width!=width)
+                          left.ColumnStyles[1].Width=width;
+                  }
+                  left.SizeChanged+=(_,_)=>FitEffectsColumn();
+                  musicButtons.SizeChanged+=(_,_)=>FitEffectsColumn();
+                  Shown+=(_,_)=>BeginInvoke(new Action(FitEffectsColumn));''')
+          change('''    Button v164Expand;
+          ''','''    ToolTip v165PadTips;
+              Button v164Expand;
+          ''')
+          change('''        padButtons[n].Text=string.IsNullOrEmpty(path)
+                      ? "PAD "+(n+1)
+                      : Path.GetFileNameWithoutExtension(path);''','''        padButtons[n].Text=string.IsNullOrEmpty(path)
+                      ? "PAD "+(n+1)
+                      : Path.GetFileNameWithoutExtension(path);
+                  v165PadTips?.SetToolTip(padButtons[n],
+                      padButtons[n].Text+"\\nClic derecho: cargar audio");''')
+          p.write_text(s,encoding='utf-8')
+          p=Path('pc/DiciembreStudio.csproj')
+          s=p.read_text(encoding='utf-8-sig')
+          assert s.count('<Version>1.6.4</Version>')==1
+          p.write_text(s.replace('<Version>1.6.4</Version>','<Version>1.6.5</Version>'),encoding='utf-8')
+          p=Path('instalador164.ps1')
+          s=p.read_text(encoding='utf-8-sig')
+          assert s.count('1.6.4')==1
+          Path('instalador165.ps1').write_text(s.replace('1.6.4','1.6.5'),encoding='utf-8')
+          Path('LEEME-1.6.5.txt').write_text('''DICIEMBRE STUDIO PRO PC 1.6.5 - Windows x64
+          Base: versión 1.6.4. Actualización visual de la cartuchera.
+          - Los 12 efectos existentes pasan a un panel vertical entre la lista y las herramientas (2 columnas x 6 filas).
+          - Se elimina la barra inferior; la lista aprovecha la altura liberada.
+          - Tamaño adaptable; el panel de efectos permanece visible al ocultar herramientas con AMPLIAR LISTA.
+          - Clic izquierdo: activar/detener; clic derecho: asignar audio. Se conserva la configuración de los 12 pads, sus colores y el motor de audio.
+          - Los nombres largos tienen información emergente al pasar el ratón.
+          - Se mantienen los decks, generador PRO, preescucha, streaming y demás funciones originales.
+
+          GitHub: crear .github/workflows/studio-pc-165.yml. Conservar studio-pc-164.yml (fuentes embebidas) y studio-pc-11.yml (receta instalador).
+          El workflow genera los fuentes, el instalador y la versión portable. Para compilar localmente en Windows con .NET 8:
+          dotnet publish pc/DiciembreStudio.csproj -c Release -r win-x64 --self-contained true -o publish
+
+          Pruebas: respaldar la configuración de %LOCALAPPDATA%\\DiciembreStudio. Probar fuera del aire y con una sola instancia: 12 efectos y clic derecho, lista principal y auxiliar, redimensionado, ampliar lista, WhatsApp, preescucha y emisión de prueba. No se ha compilado ni probado en Windows en este entorno.
+          ''',encoding='utf-8')
+          '@ | Set-Content patch165.py -Encoding UTF8
+          python patch165.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compilar Studio PC 1.6.5
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj -c Release -r win-x64 --self-contained true -o "$PWD/publish"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Subir fuentes completas
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.6.5-FUENTES
+          path: |
+            pc/Program.cs
+            pc/DiciembreStudio.csproj
+            instalador165.ps1
+            LEEME-1.6.5.txt
+          if-no-files-found: error
+
+      - name: Crear instalador PC 1.6.5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./instalador165.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $files = @(Get-ChildItem -Path ./installer -Filter *.exe -File)
+          if ($files.Count -eq 0) { throw 'No se encontro ningun instalador EXE en installer/' }
+          $files | Select-Object FullName,Length | Format-Table -AutoSize
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.6.5
+          path: 'installer/*.exe'
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.6.5
+          path: 'publish/'
+          if-no-files-found: error
 

@@ -1,1 +1,83 @@
+name: Diciembre Studio PRO PC 1.6.4 FIX
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-164-fix.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar fuentes de la version 1.6.4
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import base64, io, zipfile
+          lines = Path('.github/workflows/studio-pc-164.yml').read_text(encoding='utf-8-sig').splitlines()
+          a = next(i for i, line in enumerate(lines) if line.strip() == "@'")
+          b = next(i for i in range(a+1, len(lines)) if lines[i].strip().startswith("'@ | Set-Content studio164.b64"))
+          raw = base64.b64decode(''.join(x.strip() for x in lines[a+1:b]), validate=True)
+          with zipfile.ZipFile(io.BytesIO(raw)) as z:
+              if z.testzip() is not None:
+                  raise RuntimeError('ZIP danado')
+              for name in ('pc/Program.cs', 'pc/DiciembreStudio.csproj', 'instalador164.ps1', 'LEEME-1.6.4.txt'):
+                  Path(name).parent.mkdir(parents=True, exist_ok=True)
+                  Path(name).write_bytes(z.read(name))
+          print('Fuentes 1.6.4 recuperadas correctamente')
+          '@ | Set-Content recuperar164.py -Encoding UTF8
+          python recuperar164.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compilar Studio PC 1.6.4
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj -c Release -r win-x64 --self-contained true -o "$PWD/publish"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Subir fuentes completas
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.6.4-FUENTES
+          path: |
+            pc/Program.cs
+            pc/DiciembreStudio.csproj
+            instalador164.ps1
+            LEEME-1.6.4.txt
+          if-no-files-found: error
+
+      - name: Crear instalador PC 1.6.4
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./instalador164.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $files = @(Get-ChildItem -Path ./installer -Filter *.exe -File)
+          if ($files.Count -eq 0) { throw 'No se encontro ningun instalador EXE en installer/' }
+          $files | Select-Object FullName,Length | Format-Table -AutoSize
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.6.4
+          path: 'installer/*.exe'
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.6.4
+          path: 'publish/'
+          if-no-files-found: error
 

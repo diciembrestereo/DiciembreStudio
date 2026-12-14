@@ -1,1 +1,718 @@
+name: Diciembre Studio PRO PC 1.7.1
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-171.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar fuentes completas 1.7.0
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import subprocess,sys
+          lines=Path('.github/workflows/studio-pc-170.yml').read_text(encoding='utf-8-sig').splitlines()
+          for filename in ('recuperar169.py','patch170.py'):
+              b=next(i for i,line in enumerate(lines) if line.strip().startswith("'@ | Set-Content "+filename+" "))
+              a=max(i for i in range(b) if lines[i].strip()=="@'")
+              script='\n'.join(line[10:] for line in lines[a+1:b])+'\n'
+              Path(filename).write_text(script,encoding='utf-8')
+              subprocess.run([sys.executable,filename],check=True)
+          print('Fuentes 1.7.0 recuperadas')
+          '@ | Set-Content recuperar170.py -Encoding UTF8
+          python recuperar170.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Aplicar estabilidad, hora, tandas e indice 1.7.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          p=Path('pc/Program.cs'); s=p.read_text(encoding='utf-8-sig')
+          def ch(a,b):
+           global s
+           assert s.count(a)==1,(a[:100],s.count(a))
+           s=s.replace(a,b,1)
+          def section(a,b,new):
+           global s
+           x=s.index(a); y=s.index(b,x+len(a)); s=s[:x]+new+s[y:]
+          ch('Text = "DICIEMBRE STUDIO PRO PC 1.7.0";', 'Text = "DICIEMBRE STUDIO PRO PC 1.7.1";')
+          # EVENTOS: misma frontera musical que el motor (incluye recorte de silencio).
+          ch('    bool V152TryBoundary()\n', '''    bool V171MusicFinished()
+              {
+                  if(current==null)return false;
+                  double end=EndAt(current,currentSong);
+                  return current.Ended||(end<current.Duration-0.25&&end-current.Position<=0);
+              }
+          
+              bool V152TryBoundary()
+          ''')
+          ch('            !current.Ended||\n            next!=null||','            !V171MusicFinished()||\n            next!=null||')
+          ch('        if(current!=null&&!current.Ended)\n','        if(current!=null&&!V171MusicFinished())\n')
+          ch('''        Song resume=index>=0&&
+                      index+1<songs.Count
+                      ?songs[index+1]:null;''','''        Song resume=null;
+                  if(index>=0&&songs.Count>1)
+                      resume=songs[(index+1)%songs.Count];''')
+          # A command following a trimmed song must be executed before any queued event; queued hour is consumed by it.
+          # If a command is missing audio, continue instead of leaving the previous reader stuck.
+          ch('''        if(!V152Begin(job,resume))
+                  {
+                      if(resume!=null)
+                          StartSong(resume);
+                  }''','''        if(!V152Begin(job,resume))
+                  {
+                      if(resume!=null && !ReferenceEquals(resume,command))
+                          StartSong(resume);
+                      else StopAll();
+                  }''')
+          ch('''            bool finished=current.Ended||
+                              (end<current.Duration-0.25&&
+                               remaining<=0);''','''            bool finished=V171MusicFinished();''')
+          # Avoid trying to decode commands as audio, including fallback when a bad file is skipped.
+          ch('if(!config.SmartTrim||song==null)return;', 'if(!config.SmartTrim||song==null||V15IsCommand(song))return;')
+          # Start scheduled clip using known audio API, no reflective default of 1 second.
+          ch('''                    v152Track=
+                                  V142CreateSeparator(file);''','''                    v152Track=audio.Add(file,0);''')
+          # Track successful events and expose failure instead of claiming they finished.
+          ch('    bool v152Busy;','''    bool v152Busy;
+              bool v171EventHour;
+              int v171EventTotal,v171EventStarted,v171EventCompleted;
+              int v171LegacyTotal,v171LegacyStarted,v171LegacyCompleted;
+              long v171AdFailureUntil;
+              string v171AdFailure="";
+              Label v171AdClock;
+              long v171AdClockTick;
+          
+              void V171AdFailure(string text)
+              {
+                  v171AdFailure=text;
+                  v171AdFailureUntil=Environment.TickCount64+30000;
+                  notice=text;
+              }
+          ''')
+          ch('''            V152SetStatus(
+                          "Evento omitido: faltan archivos");
+          
+                      return false;''','''            string reason="Evento omitido: faltan archivos de "+job.Name;
+                      V152SetStatus(reason);notice=reason;
+                      if(!job.Hour)V171AdFailure(reason);
+                      return false;''')
+          ch('''        v152Resume=resume;
+          
+                  v152EventVolume''','''        v152Resume=resume;
+                  v171EventHour=job.Hour;
+                  v171EventTotal=job.Hour?files.Count:job.Files.Count;
+                  v171EventStarted=0;v171EventCompleted=0;
+          
+                  v152EventVolume''')
+          ch('''                V152SetStatus(
+                              "EVENTO: "+''','''                v171EventStarted++;
+                          V152SetStatus(
+                              "EVENTO: "+''')
+          ch('''        V152Finish(true);
+              }
+          
+              void V152Finish(bool resumeMusic)''','''        V152Finish(true,true);
+              }
+          
+              void V152Finish(bool resumeMusic,bool completed=false)''')
+          ch('''        V152SetStatus(
+                      "Evento finalizado");''','''        bool ok=completed&&v171EventTotal>0&&v171EventCompleted==v171EventTotal;
+                  string message=ok?"Evento finalizado":"Evento incompleto ("+v171EventCompleted+"/"+v171EventTotal+")";
+                  V152SetStatus(message);notice=message;
+                  if(!v171EventHour&&!ok)V171AdFailure(message);''')
+          ch('''                        audio.Remove(v152Track);
+          
+                                  v152Track=null;''','''                        if(v152Track.Ended)v171EventCompleted++;
+                                  audio.Remove(v152Track);
+          
+                                  v152Track=null;''')
+          # Do not silently cancel scheduled clips because WhatsApp starts; keep the existing pre-start wait.
+          ch('''            if(WhatsAppAudio())
+                      {
+                          V152Finish(true);
+          
+                          return;
+                      }
+          
+                      if(v152Track==null||''','''            if(v152Track==null||''')
+          # Don't treat completed separators as competing audio; actual active pads/WA still wait.
+          ch('''            v142SepTrack!=null||
+                      WhatsAppAudio())''','''            (v142SepTrack!=null&&!v142SepTrack.Ended)||
+                      WhatsAppAudio())''')
+          # Preserve missing filenames for accounting and show error even if all are missing.
+          ch('''        var files=group.Files
+                      .Where(File.Exists).ToList();''','''        var files=group.Files.ToList();''')
+          # Legacy hourly ads should work with external encoder as well; only request during music playback.
+          section('    void Schedule()\n','    string NextAdTime()', '''    void Schedule()
+              {
+                  if(v152Busy||config.V152UseAds||!automatic.Checked||commercials.Count==0)
+                      return;
+                  if((current==null&&!adRunning)||paused)return;
+                  DateTime now=DateTime.Now;
+                  long key=DateTimeOffset.Now.ToUnixTimeSeconds()/60;
+                  if(lastMinute==key)return;
+                  lastMinute=key;
+                  if(!adRunning&&!pending&&Due(Minutes(now)))RequestAds();
+              }
+          
+          ''')
+          # Track legacy ads as well.
+          ch('''        var block=commercials.ToList();''','''        var block=commercials.ToList();
+                  v171LegacyTotal=block.Count;v171LegacyStarted=0;v171LegacyCompleted=0;''')
+          ch('''                ad.Gain=0.9f;
+          
+                          notice="Publicidad: "+''','''                ad.Gain=0.9f;
+                          v171LegacyStarted++;
+          
+                          notice="Publicidad: "+''')
+          ch('''                if(ad==null||ad.Ended) NextAd();''','''                if(ad==null||ad.Ended)
+                          {
+                              if(ad!=null&&ad.Ended)v171LegacyCompleted++;
+                              NextAd();
+                          }''')
+          ch('''        notice="Tanda finalizada";''','''        if(v171LegacyTotal>0&&v171LegacyCompleted==v171LegacyTotal)notice="Tanda finalizada";
+                  else V171AdFailure("Tanda incompleta ("+v171LegacyCompleted+"/"+v171LegacyTotal+")");''')
+          # Keep the scheduler status accurate for the active modern schedule, not the unrelated old one.
+          ch('''    string NextAdTime()
+              {
+                  if(!automatic.Checked)''','''    string NextAdTime()
+              {
+                  if(config.V152UseAds)
+                  {
+                      var target=V171NextTanda();
+                      return target.HasValue?"Proxima "+target.Value.ToString("HH:mm"):"Sin tanda programada";
+                  }
+                  if(!automatic.Checked)''')
+          # The counter uses the same calendar/day/overnight rules as the scheduler.
+          ch('''    string NextAdTime()
+          ''','''    DateTime? v171NextTandaCache;
+              string v171NextTandaKey="";
+              DateTime? V171NextTanda()
+              {
+                  DateTime now=config.V152UseAds?V152Now():DateTime.Now;
+                  string key=now.ToString("yyyyMMddHHmm")+"|"+config.V152UseAds+"|"+automatic.Checked+"|"+startTime.Value.TimeOfDay+"|"+endTime.Value.TimeOfDay+"|"+interval.Value;
+                  if(config.V152UseAds&&config.V152Ads!=null)
+                      key+="|"+string.Join(";",config.V152Ads.Where(g=>g!=null).Select(g=>$"{g.Id},{g.Enabled},{g.Start},{g.End},{g.Every},{g.Days},{g.Files?.Count??0}"));
+                  if(key==v171NextTandaKey)return v171NextTandaCache;
+                  v171NextTandaKey=key;
+                  DateTime? best=null;
+                  if(config.V152UseAds)
+                  {
+                      foreach(var g in config.V152Ads??new List<Config.V152Ad>())
+                      {
+                          if(g==null||!g.Enabled||g.Files==null||g.Files.Count==0)continue;
+                          int from=Math.Clamp(g.Start,0,1439), until=Math.Clamp(g.End,0,1439);
+                          int span=(until-from+1440)%1440;
+                          for(int d=-1;d<=7;d++)
+                          {
+                              DateTime day=now.Date.AddDays(d);
+                              if((g.Days&(1<<(int)day.DayOfWeek))==0)continue;
+                              DateTime start=day.AddMinutes(from);
+                              int elapsed=Math.Max(0,(int)Math.Floor((now-start).TotalMinutes)+1);
+                              int slot=g.Every<=0?0:((elapsed+g.Every-1)/g.Every)*g.Every;
+                              if(slot>span)continue;
+                              DateTime due=start.AddMinutes(slot);
+                              if(due>now&&(!best.HasValue||due<best.Value))best=due;
+                          }
+                      }
+                  }
+                  else if(automatic.Checked&&commercials.Count>0)
+                  {
+                      DateTime minute=now.Date.AddMinutes(Minutes(now));
+                      for(int i=1;i<=1440;i++)if(Due(Minutes(minute.AddMinutes(i)))){best=minute.AddMinutes(i);break;}
+                  }
+                  v171NextTandaCache=best;return best;
+              }
+          
+              void V171UpdateAdClock()
+              {
+                  if(v171AdClock==null||automatic==null||startTime==null||interval==null)return;
+                  long tick=Environment.TickCount64;
+                  if(tick-v171AdClockTick<250)return;
+                  v171AdClockTick=tick;
+                  string text; Color color=Color.FromArgb(30,45,64);
+                  if(adRunning||(v152Busy&&!v171EventHour))
+                  {
+                      var clip=adRunning?ad:v152Track;
+                      double seconds=0;
+                      try{if(clip!=null)seconds=Math.Max(0,clip.Duration-clip.Position);}catch{}
+                      text="PUBLICIDAD AL AIRE "+Clock(seconds);
+                      color=Color.FromArgb(155,25,40);
+                      v171AdClock.AccessibleDescription="Tiempo restante de la cuña actual";
+                  }
+                  else if(pending||v152Pending.Any(j=>!j.Hour))
+                  {
+                      text="PUBLICIDAD PENDIENTE";
+                      color=tick/500%2==0?Color.FromArgb(178,32,47):Color.FromArgb(100,22,32);
+                  }
+                  else if(tick<v171AdFailureUntil)
+                  {
+                      text="ERROR PUBLICIDAD";color=Color.FromArgb(150,31,45);
+                      v171AdClock.AccessibleDescription=v171AdFailure;
+                  }
+                  else
+                  {
+                      var nextTime=V171NextTanda();
+                      DateTime now=config.V152UseAds?V152Now():DateTime.Now;
+                      double left=nextTime.HasValue?Math.Max(0,(nextTime.Value-now).TotalSeconds):0;
+                      int sec=(int)Math.Ceiling(left);
+                      string countdown=sec>=3600?TimeSpan.FromSeconds(sec).ToString(@"hh\\:mm\\:ss"):Clock(sec);
+                      text=nextTime.HasValue?"PUBLICIDAD "+countdown:"PUBLICIDAD --:--";
+                      if(nextTime.HasValue&&sec<=15)color=tick/500%2==0?Color.FromArgb(185,35,48):Color.FromArgb(102,25,36);
+                      else if(nextTime.HasValue&&sec<=60)color=Color.FromArgb(133,82,20);
+                      v171AdClock.AccessibleDescription="Tiempo hasta la próxima tanda programada";
+                  }
+                  if(v171AdClock.Text!=text)v171AdClock.Text=text;
+                  if(v171AdClock.BackColor!=color)v171AdClock.BackColor=color;
+              }
+          
+              string NextAdTime()
+          ''')
+          # Use the actual configuration class name (nested V152Ad).
+          # Header: compact, second row only when needed, no clipped indicator.
+          ch('''    header.Controls.Add(clockLabel);
+              clockPanel.Dispose();''','''    header.Controls.Add(clockLabel);
+              v171AdClock=new Label {Text="PUBLICIDAD --:--",AutoSize=false,Size=new Size(195,27),
+                  Margin=new Padding(3,1,3,1),BackColor=Color.FromArgb(30,45,64),ForeColor=Color.White,
+                  Font=new Font("Consolas",10,FontStyle.Bold),TextAlign=ContentAlignment.MiddleCenter};
+              header.Controls.Add(v171AdClock);
+              void FitHeader171()
+              {
+                  int available=Math.Max(1,header.ClientSize.Width-header.Padding.Horizontal);
+                  int used=0,rows=1;
+                  foreach(Control item in header.Controls)
+                  {
+                      if(!item.Visible)continue;
+                      int w=item.Width+item.Margin.Horizontal;
+                      if(used>0&&used+w>available){rows++;used=0;}
+                      used+=w;
+                  }
+                  float height=Math.Max(36,rows*32+5);
+                  if(root.RowStyles[0].Height!=height)root.RowStyles[0].Height=height;
+              }
+              header.SizeChanged+=(_,_)=>FitHeader171();
+              Shown+=(_,_)=>BeginInvoke(new Action(FitHeader171));
+              clockPanel.Dispose();''')
+          ch('''        V164UpdateWaves();
+              }''','''        V164UpdateWaves();
+                  V171UpdateAdClock();
+              }''')
+          # Show actual scheduled event in decks; no stale deck B during event.
+          ch('''        Track a=adRunning?ad:current;
+          
+                  double total=adRunning
+                      ?a?.Duration??0
+                      :EndAt(current,currentSong);''','''        Track a=v152Busy?v152Track:adRunning?ad:current;
+          
+                  double total=(adRunning||v152Busy)
+                      ?a?.Duration??0
+                      :EndAt(current,currentSong);''')
+          ch('''            deckA.Text=adRunning
+                          ? "DECK A | PUBLICIDAD"''','''            deckA.Text=v152Busy
+                          ?(v171EventHour?"DECK A | HORA OFICIAL":"DECK A | PUBLICIDAD")
+                          :adRunning
+                          ? "DECK A | PUBLICIDAD"''')
+          ch('''            deckB.Text="DECK B | "+
+                          (nextSong??Successor())?.ToString();''','''            deckB.Text="DECK B | "+
+                          (v152Busy?v152Resume:nextSong??Successor())?.ToString();''')
+          ch('''        var a=adRunning?null:currentSong;
+                  var b=nextSong??Successor();
+                  v164WaveA.SetTrack(a?.Path,progressA.Value/1000f);
+                  v164WaveB.SetTrack(b?.Path,progressB.Value/1000f);''','''        var a=adRunning||v152Busy?null:currentSong;
+                  var b=v152Busy?v152Resume:nextSong??Successor();
+                  v164WaveA.SetTrack(V15IsCommand(a)?null:a?.Path,progressA.Value/1000f);
+                  v164WaveB.SetTrack(V15IsCommand(b)?null:b?.Path,progressB.Value/1000f);''')
+          # Bounded waveform wait; a blocked decoder cannot keep UI 'Analizando' indefinitely.
+          section('            if(string.IsNullOrEmpty(file)||!File.Exists(file))return;\n','        static float[] ReadPeaks', '''            if(string.IsNullOrEmpty(file))return;
+                      var local=new CancellationTokenSource();
+                      job=local;
+                      loading=true;
+                      Task<float[]> worker=null;
+                      try
+                      {
+                          var token=local.Token;
+                          worker=Task.Run(async ()=>
+                          {
+                              await gate.WaitAsync(token);
+                              try { return File.Exists(file)?ReadPeaks(file,token):Array.Empty<float>(); }
+                              finally { gate.Release(); }
+                          },token);
+                          var result=await worker.WaitAsync(TimeSpan.FromSeconds(10),token);
+                          if(!IsDisposed&&!token.IsCancellationRequested&&ReferenceEquals(job,local))peaks=result;
+                      }
+                      catch(TimeoutException){local.Cancel();}
+                      catch(OperationCanceledException){}
+                      catch{}
+                      finally
+                      {
+                          if(ReferenceEquals(job,local))
+                          {
+                              job=null;loading=false;
+                              if(!IsDisposed)Invalidate();
+                          }
+                          if(worker!=null&&!worker.IsCompleted)
+                              _=worker.ContinueWith(t=>{_ = t.Exception;local.Dispose();},TaskScheduler.Default);
+                          else {if(worker!=null&&worker.IsFaulted)_=worker.Exception;local.Dispose();}
+                      }
+                  }
+          
+          ''')
+          ch('var result=new float[128];','var result=new float[64];')
+          # Generator optimization: normalize cached metadata and filename candidates once.
+          ch('''        public V160Meta Meta;
+              }
+          
+              sealed class V160Library''','''        public V160Meta Meta;
+                  public HashSet<string> ArtistKeys;
+                  public string SongKey;
+                  public string[] RotationKeys;
+              }
+          
+              sealed class V160Library''')
+          ch('''        public string IndexStatus="";
+              }''','''        public string IndexStatus="";
+                  public HashSet<string> CatalogArtists=new(StringComparer.OrdinalIgnoreCase);
+              }''')
+          ch('''    string V160SongKey(V160Track track)
+              {''','''    string V160SongKey(V160Track track)=>track.SongKey??=V171SongKey(track);
+              string V171SongKey(V160Track track)
+              {''')
+          section('    bool V163MatchesArtist(V160Track track,string artist)\n','    bool V163MatchesRow(', '''    IEnumerable<string> V171ArtistNames(V160Track track)
+              {
+                  var artists=track.Meta.Artists??Array.Empty<string>();
+                  foreach(string a in artists)if(!string.IsNullOrWhiteSpace(a))yield return a;
+                  string filename=System.IO.Path.GetFileNameWithoutExtension(track.Path);
+                  var parts=filename.Split(new[]{" - "," – "," — "},2,StringSplitOptions.None);
+                  if(parts.Length==2)
+                  {
+                      // Keep existing prefix matching; reverse order is a fallback for missing tags.
+                      if(!string.IsNullOrWhiteSpace(parts[0]))yield return parts[0].Trim();
+                      if(artists.Length==0&&!string.IsNullOrWhiteSpace(parts[1]))yield return parts[1].Trim();
+                  }
+              }
+          
+              HashSet<string> V171ArtistKeys(V160Track track)=>track.ArtistKeys??=new HashSet<string>(V171ArtistNames(track).Select(V161Normalize).Where(x=>x.Length>0),StringComparer.Ordinal);
+          
+              bool V163MatchesArtist(V160Track track,string artist)
+              {
+                  string key=V161Normalize(artist);
+                  return key.Length>0&&V171ArtistKeys(track).Contains(key);
+              }
+          
+          ''')
+          # Rotation keys are per generation profile; reset once before building groups.
+          ch('''            token.ThrowIfCancellationRequested();
+          
+                      if(filterArtists''','''            token.ThrowIfCancellationRequested();
+                      track.RotationKeys=null;
+          
+                      if(filterArtists''')
+          ch('''        var names=V160Artists(track).AsEnumerable();
+                  if(profile.Mode==3)
+                      names=names.Concat(profile.Rows.Where(r=>r.IsArtist&&V163MatchesArtist(track,r.Genre)).Select(r=>r.Genre));
+                  return names.Select(V161Normalize).Where(a=>a.Length>0).Distinct();''','''        if(track.RotationKeys!=null)return track.RotationKeys;
+                  var names=V160Artists(track).AsEnumerable();
+                  if(profile.Mode==3)
+                      names=names.Concat(profile.Rows.Where(r=>r.IsArtist&&V163MatchesArtist(track,r.Genre)).Select(r=>r.Genre));
+                  return track.RotationKeys=names.Select(V161Normalize).Where(a=>a.Length>0).Distinct().ToArray();''')
+          # Persistent artist index. On migration, use stored metadata, never reopen audio files for an existing root.
+          ch('''    V160Library V160Scan(List<V160Row> rows,IProgress<string> progress,''','''    void V171IndexArtists(SqliteConnection db,string root,Dictionary<string,V160Meta> metadata,CancellationToken token)
+              {
+                  using var tx=db.BeginTransaction();
+                  using(var clear=db.CreateCommand())
+                  {
+                      clear.Transaction=tx;clear.CommandText="DELETE FROM artist_map171 WHERE root=$root";
+                      clear.Parameters.AddWithValue("$root",root);clear.ExecuteNonQuery();
+                  }
+                  using(var insert=db.CreateCommand())
+                  {
+                      insert.Transaction=tx;insert.CommandText="INSERT OR IGNORE INTO artist_map171(root,artist,path,name) VALUES($root,$artist,$path,$name)";
+                      insert.Parameters.AddWithValue("$root",root);
+                      var key=insert.Parameters.Add("$artist",SqliteType.Text);var path=insert.Parameters.Add("$path",SqliteType.Text);var name=insert.Parameters.Add("$name",SqliteType.Text);
+                      foreach(var pair in metadata)
+                      {
+                          token.ThrowIfCancellationRequested();path.Value=pair.Key;
+                          var track=new V160Track {Path=pair.Key,Meta=pair.Value};
+                          foreach(string a in V171ArtistNames(track))
+                          {
+                              string k=V161Normalize(a);if(k.Length==0)continue;
+                              key.Value=k;name.Value=a;insert.ExecuteNonQuery();
+                          }
+                      }
+                  }
+                  using(var mark=db.CreateCommand())
+                  {
+                      mark.Transaction=tx;mark.CommandText="INSERT OR REPLACE INTO artist_roots171(root,updated) SELECT root,updated FROM roots WHERE root=$root";
+                      mark.Parameters.AddWithValue("$root",root);mark.ExecuteNonQuery();
+                  }
+                  token.ThrowIfCancellationRequested();tx.Commit();
+              }
+          
+              Dictionary<string,V160Meta> V171ReadIndexed(SqliteConnection db,string root,V160Profile profile,CancellationToken token)
+              {
+                  var result=new Dictionary<string,V160Meta>(StringComparer.OrdinalIgnoreCase);
+                  using var cmd=db.CreateCommand();cmd.Parameters.AddWithValue("$root",root);
+                  string sql="SELECT path,meta FROM tracks WHERE root=$root";
+                  if(profile.Mode==3)
+                  {
+                      // Select genre paths and named artists only. Each artist lookup uses the composite index.
+                      var clauses=new List<string>();int n=0;
+                      foreach(var r in profile.Rows.Where(x=>x.Weight>0&&!x.IsArtist))
+                      {
+                          string folder=V169Root(r.Folder);
+                          string prefix=folder.EndsWith(System.IO.Path.DirectorySeparatorChar)?folder:folder+System.IO.Path.DirectorySeparatorChar;
+                          string arg="$p"+(n++);cmd.Parameters.AddWithValue(arg,prefix);
+                          clauses.Add("substr(path,1,length("+arg+"))="+arg+" COLLATE V171PATH");
+                      }
+                      if(profile.Rows.Any(r=>r.IsArtist&&r.Weight>0))
+                      {
+                          string root171=V169Root(profile.MusicRoot);
+                          string prefix=root171.EndsWith(System.IO.Path.DirectorySeparatorChar)?root171:root171+System.IO.Path.DirectorySeparatorChar;
+                          cmd.Parameters.AddWithValue("$artistRoot",prefix);
+                          foreach(var r in profile.Rows.Where(x=>x.IsArtist&&x.Weight>0))
+                          {
+                              string arg="$a"+(n++);cmd.Parameters.AddWithValue(arg,V161Normalize(r.Genre));
+                              clauses.Add("(substr(path,1,length($artistRoot))=$artistRoot COLLATE V171PATH AND path IN (SELECT path FROM artist_map171 WHERE root=$root AND artist="+arg+"))");
+                          }
+                      }
+                      sql+=" AND ("+(clauses.Count==0?"0":string.Join(" OR ",clauses))+")";
+                  }
+                  cmd.CommandText=sql;
+                  using var reader=cmd.ExecuteReader();
+                  while(reader.Read())
+                  {
+                      token.ThrowIfCancellationRequested();
+                      var meta=JsonSerializer.Deserialize<V160Meta>(reader.GetString(1));
+                      if(meta!=null)result[reader.GetString(0)]=meta;
+                  }
+                  return result;
+              }
+          
+              V160Library V160Scan(List<V160Row> rows,V160Profile profile,IProgress<string> progress,''')
+          ch('''            db.Open();
+                      using(var cmd=db.CreateCommand())''','''            db.Open();
+                      db.CreateCollation("V171PATH",(a,b)=>StringComparer.OrdinalIgnoreCase.Compare(a,b));
+                      using(var cmd=db.CreateCommand())''')
+          ch('''                    size INTEGER NOT NULL,modified INTEGER NOT NULL,meta TEXT NOT NULL,PRIMARY KEY(root,path));";''','''                    size INTEGER NOT NULL,modified INTEGER NOT NULL,meta TEXT NOT NULL,PRIMARY KEY(root,path));
+                              CREATE TABLE IF NOT EXISTS artist_map171(root TEXT COLLATE NOCASE NOT NULL,artist TEXT NOT NULL,path TEXT COLLATE NOCASE NOT NULL,name TEXT NOT NULL,PRIMARY KEY(root,artist,path));
+                              CREATE TABLE IF NOT EXISTS artist_roots171(root TEXT PRIMARY KEY COLLATE NOCASE,updated TEXT NOT NULL);";''')
+          ch('''                var old=new Dictionary<string,V160Meta>(StringComparer.OrdinalIgnoreCase);
+                          using(var cmd=db.CreateCommand())''','''                bool mapped=false;
+                          using(var check=db.CreateCommand())
+                          {
+                              check.CommandText="SELECT 1 FROM artist_roots171 a JOIN roots r ON a.root=r.root AND a.updated=r.updated WHERE a.root=$root";
+                              check.Parameters.AddWithValue("$root",root);mapped=check.ExecuteScalar()!=null;
+                          }
+                          var old=new Dictionary<string,V160Meta>(StringComparer.OrdinalIgnoreCase);
+                          if(force||!exists||!mapped)
+                          using(var cmd=db.CreateCommand())''')
+          ch('''                else {reused++;progress.Report("Consultando indice: "+row.Genre);}
+                          foreach(var pair in current)''','''                else {reused++;progress.Report("Consultando indice: "+row.Genre);}
+                          if(force||!exists||!mapped)
+                          {
+                              progress.Report("Preparando indice de artistas: "+row.Genre);
+                              V171IndexArtists(db,root,current,token);
+                          }
+                          // Use only relevant tracks, and load a distinct catalog for search/autocomplete.
+                          current=V171ReadIndexed(db,root,profile,token);
+                          if(profile.Mode==3)
+                          using(var names=db.CreateCommand())
+                          {
+                              names.CommandText="SELECT DISTINCT name FROM artist_map171 WHERE root=$root";
+                              names.Parameters.AddWithValue("$root",root);
+                              using var nr=names.ExecuteReader();
+                              while(nr.Read()){token.ThrowIfCancellationRequested();library.CatalogArtists.Add(nr.GetString(0));}
+                          }
+                          foreach(var pair in current)''')
+          # UI: debounced search with cached normalized strings and bounded page, mark all matches, not just displayed.
+          ch('''        string[] indexedArtists=Array.Empty<string>();''','''        string[] indexedArtists=Array.Empty<string>();
+                  (string Name,string Key)[] artistSearchIndex=Array.Empty<(string,string)>();
+                  string[] artistMatches=Array.Empty<string>();''')
+          # autocomplete native control can freeze with many entries; use bounded list.
+          ch('choices.AddRange(indexedArtists);','choices.AddRange(indexedArtists.Take(500).ToArray());')
+          section('        void RefreshArtists()\n','        artists.ItemCheck+=', '''        var artistSearchTimer=new System.Windows.Forms.Timer {Interval=300};
+                  int artistSearchVersion=0;
+                  async void RefreshArtists()
+                  {
+                      int version=++artistSearchVersion;
+                      if(window.IsDisposed)return;
+                      string filter=V161Normalize(search.Text);
+                      var snapshot=library==null?Array.Empty<(string Name,string Key)>():artistSearchIndex;
+                      var matches=await Task.Run(()=>snapshot.Where(x=>x.Key.Contains(filter,StringComparison.Ordinal)).Select(x=>x.Name).ToArray());
+                      if(window.IsDisposed||version!=artistSearchVersion)return;
+                      artistMatches=matches;
+                      rebuilding=true;
+                      artists.BeginUpdate();
+                      try
+                      {
+                          artists.Items.Clear();
+                          foreach(string name in matches.Take(300))artists.Items.Add(name,mode.SelectedIndex!=3&&chosenArtists.Contains(name));
+                      }
+                      finally{artists.EndUpdate();rebuilding=false;}
+                      search.AccessibleDescription=matches.Length+" coincidencias; se muestran hasta 300. Escribe para filtrar.";
+                  }
+                  artistSearchTimer.Tick+=(_,_)=>{artistSearchTimer.Stop();RefreshArtists();};
+                  search.TextChanged+=(_,_)=>{artistSearchTimer.Stop();artistSearchTimer.Start();};
+          
+          ''')
+          ch('''                for(int i=0;
+                              i<artists.Items.Count;i++)
+                          {
+                              artists.SetItemChecked(i,true);
+                          }''','''                if(mode.SelectedIndex==3)return;
+                          foreach(string name in artistMatches)chosenArtists.Add(name);
+                          RefreshArtists();''')
+          ch('''                    var found=V160Scan(rows,progress,token,force);''','''                    var found=V160Scan(rows,profile,progress,token,force);''')
+          ch('''                    var names=found.Tracks.SelectMany(V160Artists).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x=>x).ToArray();''','''                    var names=found.Tracks.SelectMany(V160Artists).Concat(found.CatalogArtists).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x=>x).ToArray();
+                              var nameIndex=names.Select(a=>(Name:a,Key:V161Normalize(a))).ToArray();''')
+          ch('''                    return (Library:found,Counts:counts,Names:names);''','''                    var hints=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+                              foreach(var r in profile.Rows.Where(r=>r.IsArtist&&r.Weight>0&&counts.TryGetValue(V163GroupKey(r),out int c)&&c==0))
+                              {
+                                  token.ThrowIfCancellationRequested();string key=V161Normalize(r.Genre);
+                                  var near=nameIndex.Where(a=>Math.Abs(a.Key.Length-key.Length)<=2)
+                                      .Select(a=>(a.Name,Distance:V161Distance(a.Key,key)))
+                                      .Where(a=>a.Distance<=2).OrderBy(a=>a.Distance).Take(3).Select(a=>a.Name).ToArray();
+                                  if(near.Length>0)hints[r.Genre]=r.Genre+": ¿"+string.Join(" / ",near)+"?";
+                              }
+                              return (Library:found,Counts:counts,Names:names,NameIndex:nameIndex,Hints:hints);''')
+          ch('''                library=scanned.Library;indexedArtists=scanned.Names;''','''                library=scanned.Library;indexedArtists=scanned.Names;artistSearchIndex=scanned.NameIndex;''')
+          section('                        string normalized=V161Normalize(name);\n','                    }\n                }\n                RefreshArtists();SaveLast(profile);', '''                        if(scanned.Hints.TryGetValue(name,out string hint)){row.Cells[4].ToolTipText=hint;suggestions.Add(hint);}
+          ''')
+          # Avoid modal dialogs after analysis while live; show suggestions in status text and cell tooltip.
+          ch('''                if(suggestions.Count>0)MessageBox.Show(window,"Revisa los nombres sin pistas:\\n"+string.Join("\\n",suggestions),"Sugerencias de artistas");
+                          if(library.Warning.Length>0)MessageBox.Show(window,library.Warning,"Avisos de biblioteca");''','''                if(suggestions.Count>0)status160.Text+=" | Revisa: "+string.Join("; ",suggestions.Take(3));
+                          if(library.Warning.Length>0)status160.Text+=" | "+library.Warning;''')
+          ch('''        window.FormClosed+=(_,_)=>{
+                      cancel.Cancel();
+          
+                      if(ReferenceEquals(
+                          v160Window,window))''','''        window.FormClosed+=(_,_)=>{
+                      artistSearchTimer.Stop();artistSearchTimer.Dispose();artistSearchVersion++;
+                      cancel.Cancel();
+          
+                      if(ReferenceEquals(
+                          v160Window,window))''')
+          # Throttle progress messages sent to the UI, no queued flood during scanning.
+          ch('''                var progress=new Progress<string>(text=>{if(!window.IsDisposed&&busy&&!token.IsCancellationRequested)status160.Text=text;});''','''                long lastReport=0;
+                          var progress=new Progress<string>(text=>{if(!window.IsDisposed&&busy&&!token.IsCancellationRequested&&Environment.TickCount64-lastReport>=200){lastReport=Environment.TickCount64;status160.Text=text;}});''')
+          # First command hour can also be manually activated when music is stopped.
+          # Additional checks: keep the station's configured time zone and alarm interval.
+          ch('new List<Config.V152Ad>()','new List<V152Ad>()')
+          ch('''    public bool V152UseAds
+                  {get;set;}=false;''','''    public bool V152UseAds
+                  {get;set;}=false;
+          
+              public int V171AdWarningSeconds {get;set;}=15;''')
+          ch('''        var active=V152Check(
+                      p,"Usar programador de multiples tandas",''','''        p.Controls.Add(LabelFor("Aviso rojo antes de publicidad (segundos)"));
+                  var warning171=V152Number(p,5,120,config.V171AdWarningSeconds);
+                  warning171.ValueChanged+=(_,_)=>{config.V171AdWarningSeconds=(int)warning171.Value;Save();};
+                  var active=V152Check(
+                      p,"Usar programador de multiples tandas",''')
+          ch('''if(nextTime.HasValue&&sec<=15)''','''if(nextTime.HasValue&&sec<=Math.Clamp(config.V171AdWarningSeconds,5,120))''')
+          ch('''Size=new Size(195,27)''','''Size=new Size(230,27)''')
+          ch('''string key=now.ToString("yyyyMMddHHmm")+"|"+config.V152UseAds+"|"+automatic.Checked+"|"+startTime.Value.TimeOfDay+"|"+endTime.Value.TimeOfDay+"|"+interval.Value;''','''string key=now.ToString("yyyyMMddHHmm")+"|"+config.V152Zone+"|"+config.V152UseAds+"|"+automatic.Checked+"|"+startTime.Value.TimeOfDay+"|"+endTime.Value.TimeOfDay+"|"+interval.Value+"|"+commercials.Count;''')
+          ch('''string countdown=sec>=3600?TimeSpan.FromSeconds(sec).ToString(@"hh\\:mm\\:ss"):Clock(sec);''','''string countdown=sec>=3600?$"{sec/3600:00}:{sec/60%60:00}:{sec%60:00}":Clock(sec);''')
+          ch('''        v152Pending.RemoveAll(j=>j.Hour);
+          
+                  var job=new V152Job''','''        v152Pending.RemoveAll(j=>j.Hour);
+                  V152NewSlot("HORA",V152Now());
+          
+                  var job=new V152Job''')
+          ch('''            if(!group.Enabled)continue;''','''            if(group==null||!group.Enabled)continue;''')
+          ch('''        if(group==null||
+                      group.Files==null||
+                      group.Files.Count==0)
+                      return;''','''        if(group==null)return;
+                  if(group.Files==null||group.Files.Count==0)
+                  {
+                      V171AdFailure("Tanda sin cuñas: "+group.Name);
+                      V152SetStatus(notice);return;
+                  }''')
+          ch('''            adRunning ? "PUBLICIDAD EN CURSO" :
+                      pending ? "TANDA EN ESPERA" :''','''            (adRunning||(v152Busy&&!v171EventHour)) ? "PUBLICIDAD EN CURSO" :
+                      (pending||v152Pending.Any(j=>!j.Hour)) ? "TANDA EN ESPERA" :''')
+          # The expensive filesystem checks happen on the worker as well.
+          ch('''                var rows=V163ScanRows(profile);
+                          SetBusy(true);''','''                SetBusy(true);''')
+          ch('''                    var found=V160Scan(rows,profile,progress,token,force);''','''                    var rows=V163ScanRows(profile);
+                              var found=V160Scan(rows,profile,progress,token,force);''')
+          ch('''                    V163ScanRows(profile);
+          
+                              if(profile.Mode!=1)''','''                    if(profile.Mode!=1)''')
+          # Status of the active clip, not a fabricated whole-break duration.
+          ch('''            text="PUBLICIDAD AL AIRE "+Clock(seconds);''','''            text="PUBLICIDAD AL AIRE "+Clock(seconds);''')
+          # Avoid holding the previous audio reader on an invalid command when falling back from unavailable songs.
+          ch('''                try
+                          {
+                              current=audio.Add(
+                                  currentSong.Path,''','''                if(V15IsCommand(currentSong))continue;
+                          try
+                          {
+                              current=audio.Add(
+                                  currentSong.Path,''')
+          
+          # Update all version markers only targeted fields.
+          p.write_text(s,encoding='utf-8')
+          p=Path('pc/DiciembreStudio.csproj'); s=p.read_text(encoding='utf-8-sig'); assert '<Version>1.7.0</Version>' in s; p.write_text(s.replace('<Version>1.7.0</Version>','<Version>1.7.1</Version>'),encoding='utf-8')
+          Path('instalador171.ps1').write_text(Path('instalador170.ps1').read_text(encoding='utf-8-sig').replace('1.7.0','1.7.1'),encoding='utf-8')
+          
+          Path("LEEME-1.7.1.txt").write_text('DICIEMBRE STUDIO PRO PC 1.7.1 - Windows x64\nBase: 1.7.0. Candidato de estabilidad (probar fuera del aire).\n- Hora y tandas: misma frontera que el reproductor, incluido el final recortado.\n- Contador publicidad: aviso rojo configurable en Tandas, 15 s por defecto; durante la tanda cuenta la cuña actual.\n- Si una tanda no se completa, se indica el fallo, no se confirma como emitida.\n- Ondas: tiempo de espera máximo 10 s, análisis independiente, no se analizan comandos.\n- Generador: índice persistente de artistas, migración desde biblioteca-169.sqlite, consultas mixtas filtradas, búsqueda diferida.\n- Primera migración puede tardar; no relee etiquetas de raíces que ya estén indexadas.\n- Se muestran hasta 300 artistas coincidentes; buscar para ver otros. Autocompletado limitado a 500.\n- Si faltan etiquetas se admiten nombres de archivo con artista al principio o al final; puede haber ambigüedades.\n- Mantiene configuraciones, efectos, auxiliares y audio. No se implementa todavía Lista Madre ni Eventos PRO.\n- Compilar en GitHub y comprobar en Windows antes de sustituir la versión en emisión.\n',encoding="utf-8")
+          '@ | Set-Content patch171.py -Encoding UTF8
+          python patch171.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compilar Studio PC 1.7.1
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj -c Release -r win-x64 --self-contained true -o "$PWD/publish"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Subir fuentes completas
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.7.1-FUENTES
+          path: |
+            pc/Program.cs
+            pc/DiciembreStudio.csproj
+            instalador171.ps1
+            LEEME-1.7.1.txt
+          if-no-files-found: error
+
+      - name: Crear instalador PC 1.7.1
+        shell: pwsh
+        run: |
+          & ./instalador171.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.7.1
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.7.1
+          path: publish/
+          if-no-files-found: error
 

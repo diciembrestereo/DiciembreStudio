@@ -1,1 +1,109 @@
+name: Diciembre Studio PRO PC 1.6.7
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-167.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Recuperar fuentes completas 1.6.6
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import subprocess, sys
+          lines=Path('.github/workflows/studio-pc-166.yml').read_text(encoding='utf-8-sig').splitlines()
+          for filename in ('recuperar165.py','patch166.py'):
+              b=next(i for i,line in enumerate(lines) if line.strip().startswith("'@ | Set-Content "+filename+" "))
+              a=max(i for i in range(b) if lines[i].strip()=="@'")
+              script='\n'.join(line[10:] for line in lines[a+1:b])+'\n'
+              Path(filename).write_text(script,encoding='utf-8')
+              subprocess.run([sys.executable,filename],check=True)
+          print('Fuentes 1.6.6 recuperadas')
+          '@ | Set-Content recuperar166.py -Encoding UTF8
+          python recuperar166.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Aplicar pads compactos y limpiar barra principal 1.6.7
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          p=Path('pc/Program.cs'); s=p.read_text(encoding='utf-8-sig')
+          def change(a,b):
+              global s
+              assert s.count(a)==1,(a[:80],s.count(a))
+              s=s.replace(a,b,1)
+          change('Text = "DICIEMBRE STUDIO PRO PC 1.6.6";','Text = "DICIEMBRE STUDIO PRO PC 1.6.7";')
+          change('Btn(musicButtons,"PREESCUCHA",V164PreviewSelected,blue,103);\n','')
+          change('SplitterDistance=602,','SplitterDistance=626,')
+          change('Panel2MinSize=145,','Panel2MinSize=128,')
+          change('padsHost.RowStyles.Add(new RowStyle(SizeType.Absolute,25));','padsHost.RowStyles.Add(new RowStyle(SizeType.Absolute,22));')
+          change('padsHost.RowStyles.Add(new RowStyle(SizeType.Absolute,20));','padsHost.RowStyles.Add(new RowStyle(SizeType.Absolute,16));')
+          change('var padsTitle=LabelFor("EFECTOS",10);','var padsTitle=LabelFor("EFECTOS",9);')
+          change('padsTitle.Font=new Font("Segoe UI",10,FontStyle.Bold);','padsTitle.Font=new Font("Segoe UI",9,FontStyle.Bold);')
+          change('var padsHint=LabelFor("Clic derecho: cargar",8);','var padsHint=LabelFor("Clic derecho: cargar",7);')
+          change('b.Margin=new Padding(3);','b.Margin=new Padding(2);')
+          change('b.Font=new Font("Segoe UI",9,FontStyle.Bold);','b.Font=new Font("Segoe UI",8,FontStyle.Bold);')
+          change('b.Padding=new Padding(2);','b.Padding=new Padding(1);')
+          p.write_text(s,encoding='utf-8')
+          p=Path('pc/DiciembreStudio.csproj')
+          s=p.read_text(encoding='utf-8-sig').replace('<Version>1.6.6</Version>','<Version>1.6.7</Version>')
+          p.write_text(s,encoding='utf-8')
+          Path('instalador167.ps1').write_text(Path('instalador166.ps1').read_text(encoding='utf-8-sig').replace('1.6.6','1.6.7'),encoding='utf-8')
+          Path('LEEME-1.6.7.txt').write_text('DICIEMBRE STUDIO PRO PC 1.6.7 - Windows x64\nBase: 1.6.6. Pads más compactos y barra principal más limpia.\n- Se retira el botón PREESCUCHA de la barra principal.\n- La función de preescucha se conserva por otros accesos.\n- Los 12 pads siguen con sus mismas asignaciones, pero ocupan menos espacio visual.\n',encoding='utf-8')
+          print('Studio 1.6.7 preparado')
+          '@ | Set-Content patch167.py -Encoding UTF8
+          python patch167.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compilar Studio PC 1.6.7
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj -c Release -r win-x64 --self-contained true -o "$PWD/publish"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Crear instalador PC 1.6.7
+        shell: pwsh
+        run: |
+          & ./instalador167.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.6.7
+          path: installer/*.exe
+          if-no-files-found: error
+
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.6.7
+          path: publish/
+          if-no-files-found: error
+
+      - name: Subir fuentes completas
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.6.7-FUENTES
+          path: |
+            pc/
+            instalador167.ps1
+            LEEME-1.6.7.txt
+          if-no-files-found: error
 

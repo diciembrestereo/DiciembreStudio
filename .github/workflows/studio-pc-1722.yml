@@ -1,1 +1,405 @@
+name: Diciembre Studio PRO PC 1.7.2.2 COMPLACENCIAS PRO
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-1722.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Recuperar fuentes 1.7.2.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import subprocess,sys
+          p=Path('.github/workflows/studio-pc-1721.yml')
+          if not p.is_file(): raise SystemExit('Falta studio-pc-1721.yml: conserva el workflow anterior.')
+          lines=p.read_text(encoding='utf-8-sig').splitlines()
+          for filename in ('recuperar172.py','patch1721.py'):
+              b=next(i for i,line in enumerate(lines) if line.strip().startswith("'@ | Set-Content "+filename+" "))
+              a=max(i for i in range(b) if lines[i].strip()=="@'")
+              code='\n'.join(line[10:] for line in lines[a+1:b])+'\n'
+              Path(filename).write_text(code,encoding='utf-8')
+              subprocess.run([sys.executable,filename],check=True)
+          '@ | Set-Content recuperar1721.py -Encoding UTF8
+          python recuperar1721.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Integrar mejoras de cabina y complacencias
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import hashlib
+          p=Path('pc/Program.cs')
+          s=p.read_text(encoding='utf-8-sig')
+          expected='2858622286b8a2df716b0b2623a79de23717abbde418fe0f8a9a8c2615ad8aa6'
+          if hashlib.sha256(s.encode()).hexdigest()!=expected: raise SystemExit('Base 1.7.2.1 distinta; no se aplica 1.7.2.2.')
+          def rep(a,b):
+           global s
+           if s.count(a)!=1: raise SystemExit('Ancla no unica: '+a[:100]+' count '+str(s.count(a)))
+           s=s.replace(a,b,1)
+          rep('public List<string> Music {get;set;} = new();','''public List<string> Music {get;set;} = new();
+              public List<int> V1722RequestPositions {get;set;}=new();
+              public int V1722HourPosition {get;set;}=-1;''')
+          rep('    public string Path;\n    public Song(string path)', '    public string Path;\n    public bool V1722Request;\n    public Song(string path)')
+          rep('        foreach(string path in config.Music)\n            songs.Add(new Song(path));','''        foreach(string path in config.Music)
+                      songs.Add(new Song(path));
+                  foreach(int pos in config.V1722RequestPositions??new List<int>())
+                      if(pos>=0&&pos<songs.Count&&!V15IsCommand(songs[pos]))songs[pos].V1722Request=true;
+                  if(config.V1722HourPosition>=0&&config.V1722HourPosition<songs.Count&&songs[config.V1722HourPosition].Path==V152HourCommand)
+                      v1722QuickHour=songs[config.V1722HourPosition];''')
+          rep('        config.Music = V172SavedMusic();','''        config.Music = V172SavedMusic();
+                  var savedList=v172MotherResume??songs;
+                  config.V1722RequestPositions=Enumerable.Range(0,savedList.Count).Where(i=>savedList[i].V1722Request).ToList();
+                  config.V1722HourPosition=v1722QuickHour==null?-1:savedList.IndexOf(v1722QuickHour);''')
+          rep('Text = "DICIEMBRE STUDIO PRO PC 1.7.2.1";', 'Text = "DICIEMBRE STUDIO PRO PC 1.7.2.2";')
+          rep('''        var left = new TableLayoutPanel
+                  {
+                      Dock = DockStyle.Fill,
+                      RowCount = 2,''','''        var left = new TableLayoutPanel
+                  {
+                      Dock = DockStyle.Fill,
+                      RowCount = 3,''')
+          rep('''        new RowStyle(SizeType.Absolute,60));
+                  left.RowStyles.Add(
+                      new RowStyle(SizeType.Percent,100));''','''        new RowStyle(SizeType.Absolute,60));
+                  left.RowStyles.Add(new RowStyle(SizeType.Absolute,32));
+                  left.RowStyles.Add(
+                      new RowStyle(SizeType.Percent,100));''')
+          rep('''        left.Controls.Add(musicButtons,0,0);
+
+                  v166EffectsSplit''','''        left.Controls.Add(musicButtons,0,0);
+                  var quick=Flow(false);
+                  quick.FlowDirection=FlowDirection.RightToLeft;
+                  quick.AutoScroll=false;
+                  Btn(quick,"AUDIO PRO",()=>v1722OpenAudio?.Invoke(),Color.FromArgb(105,76,166),95);
+                  v1722HourButton=Btn(quick,"HORA OFICIAL",V1722ToggleHour,blue,120);
+                  v1722PadsButton=Btn(quick,"AUTO PISADORES",V1722TogglePads,green,148);
+                  V164Compact(quick);quick.Padding=new Padding(0);quick.Margin=new Padding(0);
+                  left.Controls.Add(quick,0,1);
+                  V1722QuickState();
+
+                  v166EffectsSplit''')
+          rep('left.Controls.Add(v166EffectsSplit,0,1);','left.Controls.Add(v166EffectsSplit,0,2);')
+          rep('''                TabPage target=page;
+
+                          item.Click''','''                TabPage target=page;
+                          if(original=="Sonido")v1722OpenAudio=()=>{var audioTabs=target.Controls.OfType<TabControl>().FirstOrDefault();if(audioTabs!=null)audioTabs.SelectedIndex=0;OpenPage(target);};
+
+                          item.Click''')
+          rep('        if(v152Busy)return false;\n    \n        if(current==null||paused||\n            adRunning||v142SepTrack!=null)','        if(v152Busy||WhatsAppAudio())return false;\n    \n        if(current==null||paused||\n            adRunning||v142SepTrack!=null)')
+          rep('''        if(v142SepTrack!=null&&
+                      (v142SepTrack.Ended||
+                       current==null||
+                       paused||adRunning))''','''        if(v142SepTrack!=null&&
+                      (v142SepTrack.Ended||(!config.V142Separators&&v1722SepAutomatic)||WhatsAppAudio()||v152Busy||
+                       current==null||
+                       paused||adRunning))''')
+          rep('''        if(adRunning||paused)
+                      return;
+
+                  if(current==null)
+                  {
+                      v142LastTrack=null;''','''        if(adRunning||paused||v152Busy||WhatsAppAudio())
+                  {
+                      v142LastTrack=current;
+                      return;
+                  }
+
+                  if(current==null)
+                  {
+                      v142LastTrack=null;''')
+          rep('''        if(active)
+                  {
+                      waManualOverride=false;''','''        if(active)
+                  {
+                      V142StopSeparator();
+                      waManualOverride=false;''')
+          rep('''    if(!v152Busy)
+                  V142AutomationTick();''','''        V142AutomationTick();
+                  V1722QuickState();''')
+          rep('''            if(!enabled.Checked)
+                          v142Count=0;
+
+                      Save();''','''            if(!enabled.Checked)
+                      {
+                          v142Count=0;
+                          if(v1722SepAutomatic)V142StopSeparator();
+                      }
+                      V1722QuickState();
+                      Save();''')
+          rep('''            config.V142Separators=
+                          enabled.Checked;''','''            if(!v1722UpdatingPads)config.V142Separators=
+                          enabled.Checked;''')
+          rep('''        enabled.CheckedChanged+=(_,_)=>Changed();
+                  every.ValueChanged+=(_,_)=>Changed();
+                  shuffle.CheckedChanged''','''        v1722PadsSetting=enabled;
+                  enabled.CheckedChanged+=(_,_)=>{if(!v1722UpdatingPads)Changed();};
+                  every.ValueChanged+=(_,_)=>Changed();
+                  shuffle.CheckedChanged''')
+          rep('''            context.Items.Add(
+                          "Agregar a auxiliar",''','''            context.Items.Add(
+                          "Agregar a complacencias",
+                          null,(_,_)=>owner.V1722AddRequests(SelectedFiles()));
+
+                      context.Items.Add(
+                          "Agregar a auxiliar",''')
+          rep('''        else if(selected)
+                  {
+                      background=Color.FromArgb(39,78,117);
+                  }
+
+                  using(var brush''','''        else if(selected)
+                  {
+                      background=Color.FromArgb(39,78,117);
+                  }
+                  else if(song.V1722Request)
+                  {
+                      background=Color.FromArgb(66,54,98);
+                      foreground=Color.FromArgb(255,222,135);
+                  }
+
+                  using(var brush''')
+          rep('''        V15SongTitle(song),
+                      e.Font??Font,''','''        (song.V1722Request?"[PEDIDO] ":"")+V15SongTitle(song),
+                      e.Font??Font,''')
+          rep('''        V172Record(song);
+
+                  string line''','''        V172Record(song);
+                  if(song.V1722Request){song.V1722Request=false;Save();}
+
+                  string line''')
+          rep('''        v152Pending.RemoveAll(j=>j.Hour);
+                  V152NewSlot("HORA",V152Now());''','''        if(ReferenceEquals(command,v1722QuickHour))
+                  {
+                      songs.Remove(command);v1722QuickHour=null;RefreshLists();Save();
+                  }
+                  v152Pending.RemoveAll(j=>j.Hour);
+                  V152NewSlot("HORA",V152Now());''')
+          rep('''        public string SongKey;
+                  public string[] RotationKeys;''','''        public string SongKey;
+                  public string[] V1722Keys;
+                  public string[] RotationKeys;''')
+          rep('''        string key=V160SongKey(track);
+
+                  if(profile.Unique&&used.Contains(key))
+                      return false;
+
+                  if(profile.SongGap>0
+                      &&lastSong.TryGetValue(
+                          key,out double songEnd)
+                      &&now-songEnd<profile.SongGap*60)
+                      return false;''','''        foreach(string key in V1722Keys(track))
+                  {
+                      if(profile.Unique&&used.Contains(key))return false;
+                      if(profile.SongGap>0&&lastSong.TryGetValue(key,out double songEnd)&&now-songEnd<profile.SongGap*60)return false;
+                  }''')
+          rep('''            string songKey=V160SongKey(chosen);
+
+                      used.Add(songKey);
+
+                      lastSong[songKey]=result.Seconds;''','''            foreach(string songKey in V1722Keys(chosen))
+                      {
+                          used.Add(songKey);
+                          lastSong[songKey]=result.Seconds;
+                      }''')
+          rep('''    bool V142PlaySeparator(bool useIntro)''','''    bool V142PlaySeparator(bool useIntro,bool automatic=false)''')
+          rep('''            v142LastSeparator=selected.Path;''','''            v1722SepAutomatic=automatic;
+                      v142LastSeparator=selected.Path;''')
+          rep('''        v142SepTrack=null;
+
+                  if(track==null)return;''','''        v142SepTrack=null;v1722SepAutomatic=false;
+
+                  if(track==null)return;''')
+          rep('''            if(V142PlaySeparator(
+                          config.V142AutoIntro))''','''            if(V142PlaySeparator(
+                          config.V142AutoIntro,true))''')
+          # Additional methods inside Studio, not a separate dependency.
+          rep('''    // AGREGAR A PRINCIPAL
+              // SIN REINICIAR LA MUSICA''','''    // 1.7.2.2: cabina y complacencias.
+              Button v1722PadsButton,v1722HourButton;
+              CheckBox v1722PadsSetting;
+              bool v1722UpdatingPads,v1722SepAutomatic;
+              Action v1722OpenAudio;
+              Song v1722QuickHour;
+
+              void V1722QuickState()
+              {
+                  if(v1722QuickHour!=null&&!songs.Contains(v1722QuickHour)&&!(v172MotherResume?.Contains(v1722QuickHour)??false))v1722QuickHour=null;
+                  if(v1722PadsButton!=null)
+                  {
+                      bool enabled=config.V142Separators;
+                      string label=enabled?"AUTO PISADORES ON":"AUTO PISADORES OFF";
+                      if(v1722PadsButton.Text!=label){v1722PadsButton.Text=label;v1722PadsButton.BackColor=enabled?green:red;}
+                  }
+                  if(v1722HourButton!=null)
+                  {
+                      string label=v1722QuickHour!=null?"HORA EN COLA":v152Busy&&v171EventHour?"HORA AL AIRE":"HORA OFICIAL";
+                      if(v1722HourButton.Text!=label){v1722HourButton.Text=label;v1722HourButton.BackColor=label=="HORA OFICIAL"?blue:green;}
+                  }
+              }
+              void V1722TogglePads()
+              {
+                  config.V142Separators=!config.V142Separators;
+                  v142Count=0;
+                  v142LastTrack=current;
+                  if(!config.V142Separators&&v1722SepAutomatic)V142StopSeparator();
+                  if(v1722PadsSetting!=null)
+                  {
+                      v1722UpdatingPads=true;
+                      try{v1722PadsSetting.Checked=config.V142Separators;}finally{v1722UpdatingPads=false;}
+                  }
+                  V1722QuickState();Save();
+                  notice=config.V142Separators?"Pisadores automaticos activados":"Pisadores automaticos desactivados";
+              }
+              int V1722Anchor()
+              {
+                  var anchor=nextSong??(v152Busy?v152Resume:currentSong);
+                  return songs.IndexOf(anchor)+1;
+              }
+              void V1722ToggleHour()
+              {
+                  if(v1722QuickHour!=null)
+                  {
+                      songs.Remove(v1722QuickHour);v172MotherResume?.Remove(v1722QuickHour);v1722QuickHour=null;
+                      notice="Hora manual cancelada";
+                  }
+                  else
+                  {
+                      if(v152Busy||adRunning||currentSong==null||current==null){notice="Espera una cancion al aire para programar la hora";return;}
+                      if(endAfterPlaylist){notice="Cancela FIN STREAM para insertar la hora";return;}
+                      int pos=V1722Anchor();
+                      if(pos<songs.Count&&songs[pos].Path==V152HourCommand){notice="Ya hay una hora programada como siguiente";return;}
+                      v1722QuickHour=new Song(V152HourCommand);
+                      songs.Insert(Math.Clamp(pos,0,songs.Count),v1722QuickHour);
+                      notice=next!=null?"Hora en cola tras la mezcla activa":"Hora en cola al final de la cancion";
+                  }
+                  RefreshLists();Save();V1722QuickState();
+              }
+              static string V1722Text(string value)=>V161Normalize(value).Replace(" ","");
+              static string V1722Pair(string first,string second)
+              {
+                  string a=V1722Text(first),b=V1722Text(second);
+                  if(a.Length==0||b.Length==0)return "";
+                  return "pair:"+(string.CompareOrdinal(a,b)<=0?a+"|"+b:b+"|"+a);
+              }
+              static string V1722FilePair(string path)
+              {
+                  string file=Path.GetFileNameWithoutExtension(path)??"";
+                  file=System.Text.RegularExpressions.Regex.Replace(file,@"^\\s*\\d{1,5}\\s*[-._]\\s*", "");
+                  var pieces=file.Split(new[]{" - "," – "," — "},2,StringSplitOptions.None);
+                  return pieces.Length==2?V1722Pair(pieces[0],pieces[1]):"";
+              }
+              string[] V1722Keys(V160Track track)
+              {
+                  if(track.V1722Keys!=null)return track.V1722Keys;
+                  var keys=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"path:"+track.Path,V160SongKey(track)};
+                  string file=Path.GetFileNameWithoutExtension(track.Path)??"";
+                  string filename=V1722Text(file);
+                  string pair=V1722FilePair(track.Path);if(pair.Length>0){keys.Add(pair);if(filename.Length>0)keys.Add("name:"+filename);}
+                  if(track.Meta!=null&&!string.IsNullOrWhiteSpace(track.Meta.Title))
+                  {
+                      var artists=(track.Meta.Artists??Array.Empty<string>()).Where(a=>!string.IsNullOrWhiteSpace(a)).OrderBy(V1722Text).ToArray();
+                      string meta=V1722Pair(string.Join(" ",artists),track.Meta.Title);
+                      if(meta.Length>0)keys.Add(meta);
+                  }
+                  return track.V1722Keys=keys.ToArray();
+              }
+              static bool V1722SameRequest(string a,string b)
+              {
+                  if(string.Equals(a,b,StringComparison.OrdinalIgnoreCase))return true;
+                  string p=V1722FilePair(a),q=V1722FilePair(b);
+                  return p.Length>0&&p==q;
+              }
+              void V1722AddRequests(IEnumerable<string> files)
+              {
+                  if(endAfterPlaylist){notice="Cancela FIN STREAM para agregar complacencias";return;}
+                  var paths=files.Where(x=>File.Exists(x)&&V161IsMusic(x)).ToList();
+                  if(paths.Count==0)return;
+                  int pos=Math.Clamp(V1722Anchor(),0,songs.Count);
+                  // Do not jump over a STOP/FIN command; hour and existing requests keep order.
+                  while(pos<songs.Count&&(songs[pos].V1722Request||songs[pos].Path==V152HourCommand))pos++;
+                  int added=0,duplicates=0;
+                  var pendingRequests=songs.Where(x=>x.V1722Request).Select(x=>x.Path).ToList();
+                  foreach(string path in paths)
+                  {
+                      if(pendingRequests.Any(x=>V1722SameRequest(x,path))||
+                         (currentSong!=null&&!V15IsCommand(currentSong)&&V1722SameRequest(currentSong.Path,path))||
+                         (nextSong!=null&&!V15IsCommand(nextSong)&&V1722SameRequest(nextSong.Path,path))){duplicates++;continue;}
+                      // Move a matching ordinary pending entry rather than playing a second copy later.
+                      int existing=songs.FindIndex(pos,x=>!V15IsCommand(x)&&!x.V1722Request&&!Protected(x)&&V1722SameRequest(x.Path,path));
+                      if(existing>=0)songs.RemoveAt(existing);
+                      songs.Insert(pos++,new Song(path){V1722Request=true});
+                      pendingRequests.Add(path);added++;
+                  }
+                  RefreshLists();Save();
+                  notice=added+" complacencias en cola | "+duplicates+" duplicadas omitidas";
+              }
+              bool V1722RequestsNext()=>current!=null&&Successor()?.V1722Request==true;
+
+              // AGREGAR A PRINCIPAL
+              // SIN REINICIAR LA MUSICA''')
+          # `songs` is a List<Song>; patch history and event transition for pending requests.
+          p.write_bytes(s.encode())
+          p=Path('pc/Automation172.cs');s=p.read_text(encoding='utf-8-sig')
+          rep('''            string key=V160SongKey(track);
+                      if(isReserved)used.Add(key);
+                      if(!lastSong.TryGetValue(key,out var old)||old<at)lastSong[key]=at;''','''            foreach(string key in V1722Keys(track))
+                      {
+                          if(isReserved)used.Add(key);
+                          if(!lastSong.TryGetValue(key,out var old)||old<at)lastSong[key]=at;
+                      }''')
+          rep('bool V172SwitchDue()=>config.V172Enabled&&','bool V172SwitchDue()=>!V1722RequestsNext()&&config.V172Enabled&&')
+          rep('if(v172Active!=desired&&V172ReadyFor(desired)&&V172Safe()','if(!V1722RequestsNext()&&v172Active!=desired&&V172ReadyFor(desired)&&V172Safe()')
+          p.write_bytes(s.encode())
+          p=Path('pc/DiciembreStudio.csproj');s=p.read_text(encoding='utf-8-sig');rep('<Version>1.7.2.1</Version>','<Version>1.7.2.2</Version>');p.write_text(s,encoding='utf-8')
+          p=Path('instalador1721.ps1');s=p.read_text(encoding='utf-8-sig');rep('"1.7.2.1"','"1.7.2.2"');Path('instalador1722.ps1').write_text(s,encoding='utf-8')
+          print('1.7.2.2 aplicado')
+          '@ | Set-Content patch1722.py -Encoding UTF8
+          python patch1722.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compilar Studio PC 1.7.2.2
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj -c Release -r win-x64 --self-contained true -o "$PWD/publish"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Subir fuentes
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.7.2.2-FUENTES
+          path: |
+            pc/Program.cs
+            pc/Automation172.cs
+            pc/DiciembreStudio.csproj
+            instalador1722.ps1
+          if-no-files-found: error
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.7.2.2
+          path: publish/
+          if-no-files-found: error
+      - name: Crear instalador PC 1.7.2.2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Test-Path '.github/workflows/studio-pc-11.yml')) { throw 'Falta studio-pc-11.yml; portable ya disponible.' }
+          & ./instalador1722.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.7.2.2
+          path: installer/*.exe
+          if-no-files-found: error
 

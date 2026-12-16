@@ -1,1 +1,213 @@
+name: Diciembre Studio PRO PC 1.7.2.1 AUDIO PRO
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-1721.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Recuperar fuentes 1.7.2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import subprocess, sys
+          p=Path('.github/workflows/studio-pc-172.yml')
+          if not p.is_file(): raise SystemExit('Falta studio-pc-172.yml, conservar workflow anterior que compilo.')
+          lines=p.read_text(encoding='utf-8-sig').splitlines()
+          for filename in ('recuperar171.py','patch172.py'):
+              b=next(i for i,line in enumerate(lines) if line.strip().startswith("'@ | Set-Content "+filename+" "))
+              a=max(i for i in range(b) if lines[i].strip()=="@'")
+              code='\n'.join(line[10:] for line in lines[a+1:b])+'\n'
+              Path(filename).write_text(code,encoding='utf-8')
+              subprocess.run([sys.executable,filename],check=True)
+          '@ | Set-Content recuperar172.py -Encoding UTF8
+          python recuperar172.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Integrar AUDIO PRO
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import hashlib
+          p=Path('pc/Program.cs')
+          s=p.read_text(encoding='utf-8-sig')
+          expected='cf455a5f09003ff9294fb25a4f338772927d26a2a1a5d4964c6869e278223295'
+          if hashlib.sha256(s.encode()).hexdigest()!=expected: raise SystemExit('Base 1.7.2 distinta; no se aplica AUDIO PRO.')
+          def replace(a,b):
+              global s
+              if s.count(a)!=1: raise SystemExit('Ancla no unica: '+a[:60])
+              s=s.replace(a,b,1)
+          replace('    public int AirGain {get;set;} = 6;', '''    // 1.7.2.1: 0 = legacy, 1 = AUDIO PRO, 2 = safety limiter only.
+              public int AudioProMode {get;set;}=0;
+              public int[] AudioProEq {get;set;}=new int[]{1,0,0,1,0};
+              public bool AudioProLeveler {get;set;}=false;
+              public bool AudioProCompressor {get;set;}=true;
+              public int AudioProDrive {get;set;}=2;
+              public int AudioProOutput {get;set;}=0;
+              public int AirGain {get;set;} = 6;''')
+          replace('Text = "DICIEMBRE STUDIO PRO PC 1.7.2";', 'Text = "DICIEMBRE STUDIO PRO PC 1.7.2.1";')
+          replace('    string BuildAirFilters()\n    {\n        var filters=new List<string>();', '''    string BuildAirFilters()
+              {
+                  if(config.AudioProMode==1||config.AudioProMode==2)
+                      return V1721AudioFilters();
+                  var filters=new List<string>();''')
+          replace('    void BuildSound(TabPage page)\n    {', '''    string V1721AudioFilters()
+              {
+                  var filters=new List<string>{"aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo"};
+                  if(config.AudioProMode==1)
+                  {
+                      filters.Add("highpass=f=35");
+                      int[] bands={80,250,1000,3500,9000};
+                      for(int i=0;i<bands.Length;i++)
+                      {
+                          int db=config.AudioProEq!=null&&config.AudioProEq.Length>i?Math.Clamp(config.AudioProEq[i],-6,6):0;
+                          if(db!=0)filters.Add("equalizer=f="+bands[i]+":t=q:w=1:g="+db);
+                      }
+                      if(config.AudioProLeveler)
+                          filters.Add("dynaudnorm=f=150:g=5:p=0.85:m=2:r=0.14:t=0.02:n=1");
+                      if(config.AudioProCompressor)
+                      {
+                          int drive=Math.Clamp(config.AudioProDrive,1,3);
+                          string[] threshold={"0.25","0.18","0.13"};
+                          string[] ratio={"1.8","2.5","3.5"};
+                          filters.Add("acompressor=threshold="+threshold[drive-1]+":ratio="+ratio[drive-1]+":attack=15:release=250:makeup=1:detection=rms:link=maximum");
+                      }
+                      filters.Add("volume="+Math.Clamp(config.AudioProOutput,-6,6)+"dB");
+                  }
+                  filters.Add("alimiter=limit=0.79:attack=5:release=120:level=0:latency=1");
+                  return string.Join(",",filters);
+              }
+
+              void BuildSound(TabPage page)
+              {
+                  var tabs=new V170DarkTabs{Dock=DockStyle.Fill};
+                  var pro=new TabPage("AUDIO PRO");
+                  var legacy=new TabPage("Sonido anterior");
+                  tabs.TabPages.Add(pro);tabs.TabPages.Add(legacy);
+                  page.Controls.Add(tabs);
+                  V1721BuildProcessor(pro);
+                  BuildSoundLegacy(legacy);
+              }
+
+              void V1721BuildProcessor(TabPage page)
+              {
+                  var p=Flow();p.FlowDirection=FlowDirection.TopDown;p.WrapContents=false;p.AutoScroll=true;
+                  page.Controls.Add(p);
+                  var title=LabelFor("DICIEMBRE AUDIO PRO",16);title.ForeColor=gold;p.Controls.Add(title);
+                  var state=LabelFor("",10);state.MaximumSize=new Size(430,0);p.Controls.Add(state);
+                  var mode=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=320};
+                  mode.Items.AddRange(new object[]{"Procesador anterior (respaldo)","AUDIO PRO activado","Sin efectos (limitador de seguridad)"});
+                  mode.SelectedIndex=Math.Clamp(config.AudioProMode,0,2);p.Controls.Add(mode);
+                  var presets=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=320};
+                  presets.Items.AddRange(new object[]{"Personalizado","Natural","Tropical","Parrandero","Vallenato","FM suave","FM potente"});
+                  presets.SelectedIndex=0;p.Controls.Add(LabelFor("Perfil de sonido"));p.Controls.Add(presets);
+                  var eq=new NumericUpDown[5];string[] names={"80 Hz - graves","250 Hz - cuerpo","1 kHz - medios","3.5 kHz - presencia","9 kHz - brillo"};
+                  var eqTable=new TableLayoutPanel{Width=350,Height=160,ColumnCount=2,RowCount=5,Margin=new Padding(3)};
+                  eqTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,70));eqTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,30));
+                  for(int i=0;i<5;i++)
+                  {
+                      eqTable.RowStyles.Add(new RowStyle(SizeType.Percent,20));
+                      eq[i]=new NumericUpDown{Minimum=-6,Maximum=6,Width=75,Value=config.AudioProEq!=null&&config.AudioProEq.Length>i?Math.Clamp(config.AudioProEq[i],-6,6):0};
+                      eqTable.Controls.Add(LabelFor(names[i]+" (dB)",9),0,i);eqTable.Controls.Add(eq[i],1,i);
+                  }
+                  p.Controls.Add(eqTable);
+                  var leveler=new CheckBox{Text="Nivelador automatico de volumen (AGC)",Checked=config.AudioProLeveler,ForeColor=Color.White,Width=350};p.Controls.Add(leveler);
+                  var comp=new CheckBox{Text="Compresor estereo",Checked=config.AudioProCompressor,ForeColor=Color.White,Width=350};p.Controls.Add(comp);
+                  var drive=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=220};drive.Items.AddRange(new object[]{"Suave","Medio","Fuerte"});drive.SelectedIndex=Math.Clamp(config.AudioProDrive,1,3)-1;
+                  p.Controls.Add(LabelFor("Intensidad de compresion"));p.Controls.Add(drive);
+                  var output=new NumericUpDown{Minimum=-6,Maximum=6,Width=90,Value=Math.Clamp(config.AudioProOutput,-6,6)};
+                  p.Controls.Add(LabelFor("Ganancia de salida (dB)"));p.Controls.Add(output);
+                  var limit=LabelFor("Limitador de seguridad: -2 dBFS aprox. (picos de muestra)");limit.MaximumSize=new Size(410,0);limit.ForeColor=Color.LightGreen;p.Controls.Add(limit);
+                  var hint=LabelFor("Guarda y reconecta el streaming en una pausa. No cambia la escucha local. El AGC puede sumar latencia; desactivalo si necesitas menor retardo. Evita saturar la entrada.",10);hint.MaximumSize=new Size(400,0);p.Controls.Add(hint);
+                  bool updating=false;
+                  void Changed(bool manual)
+                  {
+                      if(updating)return;
+                      updating=true;
+                      if(manual)presets.SelectedIndex=0;
+                      config.AudioProMode=mode.SelectedIndex;
+                      config.AudioProEq=eq.Select(x=>(int)x.Value).ToArray();
+                      config.AudioProLeveler=leveler.Checked;config.AudioProCompressor=comp.Checked;
+                      config.AudioProDrive=drive.SelectedIndex+1;config.AudioProOutput=(int)output.Value;
+                      state.Text=radio.Active?"Guardado: se aplica al reconectar":"Guardado: se aplica al conectar";
+                      state.ForeColor=Color.LightGreen;
+                      notice=state.Text;Save();updating=false;
+                  }
+                  mode.SelectedIndexChanged+=(_,_)=>Changed(false);
+                  foreach(var n in eq)n.ValueChanged+=(_,_)=>Changed(true);
+                  leveler.CheckedChanged+=(_,_)=>Changed(true);comp.CheckedChanged+=(_,_)=>Changed(true);
+                  drive.SelectedIndexChanged+=(_,_)=>Changed(true);output.ValueChanged+=(_,_)=>Changed(true);
+                  presets.SelectedIndexChanged+=(_,_)=>{
+                      if(updating||presets.SelectedIndex<=0)return;
+                      int idx=presets.SelectedIndex-1;
+                      int[][] settings={new[]{0,0,0,0,0},new[]{2,0,0,1,1},new[]{1,-1,0,2,0},new[]{0,0,1,2,0},new[]{1,0,0,1,1},new[]{2,-1,0,2,1}};
+                      updating=true;mode.SelectedIndex=1;
+                      for(int i=0;i<5;i++)eq[i].Value=settings[idx][i];
+                      leveler.Checked=idx!=0;comp.Checked=idx!=0;
+                      drive.SelectedIndex=idx==5?2:idx==4||idx==0?0:1;
+                      output.Value=idx==5?3:idx==0?0:2;
+                      updating=false;Changed(false);
+                  };
+                  state.Text=mode.SelectedIndex==0?"Procesador anterior conservado. Elige un perfil para activar AUDIO PRO.":"Perfil guardado. Se aplica al conectar.";
+                  Btn(p,"GUARDAR AUDIO PRO",()=>Changed(false),green,280);
+                  Btn(p,"RESTAURAR PROCESADOR ANTERIOR",()=>{mode.SelectedIndex=0;Changed(false);},blue,280);
+              }
+
+              void BuildSoundLegacy(TabPage page)
+              {''')
+          replace('"PROCESADOR DE AUDIO AL AIRE",14);','"PROCESADOR ANTERIOR (MODO RESPALDO)",14);')
+          replace('"Los cambios se aplican al conectar.\\n"+','"Selecciona Procesador anterior en AUDIO PRO.\\n"+\n            "Los cambios se aplican al conectar.\\n"+')
+          p.write_bytes(s.encode())
+          p=Path('pc/DiciembreStudio.csproj')
+          s=p.read_text(encoding='utf-8-sig'); assert '<Version>1.7.2</Version>' in s;p.write_text(s.replace('<Version>1.7.2</Version>','<Version>1.7.2.1</Version>'),encoding='utf-8')
+          p=Path('instalador172.ps1');s=p.read_text(encoding='utf-8-sig');assert '"1.7.2"' in s;Path('instalador1721.ps1').write_text(s.replace('"1.7.2"','"1.7.2.1"'),encoding='utf-8')
+          print('AUDIO PRO 1.7.2.1 aplicado')
+          '@ | Set-Content patch1721.py -Encoding UTF8
+          python patch1721.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compilar Studio PC 1.7.2.1
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj -c Release -r win-x64 --self-contained true -o "$PWD/publish"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Subir fuentes
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.7.2.1-FUENTES
+          path: |
+            pc/Program.cs
+            pc/Automation172.cs
+            pc/DiciembreStudio.csproj
+            instalador1721.ps1
+          if-no-files-found: error
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.7.2.1
+          path: publish/
+          if-no-files-found: error
+      - name: Crear instalador PC 1.7.2.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Test-Path '.github/workflows/studio-pc-11.yml')) { throw 'Falta studio-pc-11.yml; portable ya disponible.' }
+          & ./instalador1721.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.7.2.1
+          path: installer/*.exe
+          if-no-files-found: error
 

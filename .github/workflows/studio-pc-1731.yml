@@ -111,9 +111,12 @@ jobs:
           sha=lambda b:hashlib.sha256(b).hexdigest()
           results=[]
           for source,target,before,after,changes in entries:
-              old=Path(source).read_bytes()
-              if sha(old)!=before:raise SystemExit('Base 1.7.3 FIX distinta: '+source)
-              lines=old.decode().splitlines(keepends=True)
+              # Windows puede escribir CRLF; comparar el contenido canonico UTF-8/LF.
+              raw=Path(source).read_bytes()
+              old=raw.decode('utf-8-sig').replace('\r\n','\n').replace('\r','\n').encode('utf-8')
+              if sha(old)!=before:
+                  raise SystemExit('Base 1.7.3 FIX distinta (contenido): '+source+' SHA256='+sha(old))
+              lines=old.decode('utf-8').splitlines(keepends=True)
               for i,j,replacement in reversed(changes):lines[i:j]=replacement
               data=''.join(lines).encode()
               if sha(data)!=after:raise SystemExit('Error de parche: '+target)
@@ -177,4 +180,3 @@ jobs:
           name: Diciembre-Studio-PRO-PC-1.7.3.1
           path: installer/*.exe
           if-no-files-found: error
-

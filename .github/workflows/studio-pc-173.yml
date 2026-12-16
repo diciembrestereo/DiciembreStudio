@@ -1,1 +1,325 @@
+name: Diciembre Studio PRO PC 1.7.3 MIXER PRO BETA
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-173.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Recuperar fuentes 1.7.2.2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import subprocess,sys
+          p=Path('.github/workflows/studio-pc-1722.yml')
+          if not p.is_file(): raise SystemExit('Falta studio-pc-1722.yml: conserva todos los workflows anteriores.')
+          lines=p.read_text(encoding='utf-8-sig').splitlines()
+          for filename in ('recuperar1721.py','patch1722.py'):
+              b=next(i for i,line in enumerate(lines) if line.strip().startswith("'@ | Set-Content "+filename+" "))
+              a=max(i for i in range(b) if lines[i].strip()=="@'")
+              code='\n'.join(line[10:] for line in lines[a+1:b])+'\n'
+              Path(filename).write_text(code,encoding='utf-8')
+              subprocess.run([sys.executable,filename],check=True)
+          '@ | Set-Content recuperar1722.py -Encoding UTF8
+          python recuperar1722.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Integrar MIXER PRO
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import hashlib,base64,zlib
+          p=Path('pc/Program.cs');s=p.read_text(encoding='utf-8-sig')
+          EXPECTED='1e9ae406f0ed9b6bf47d2e8319281614ce4703c4c4f751e5e53a84232bb753ef'
+          if hashlib.sha256(s.encode()).hexdigest()!=EXPECTED:raise SystemExit('Base 1.7.2.2 distinta')
+          def rep(a,b):
+           global s
+           if s.count(a)!=1:raise SystemExit(f'Ancla {a[:100]}: {s.count(a)}')
+           s=s.replace(a,b,1)
+          rep('public int V15PreVolume {get;set;}=60;','''public int V15PreVolume {get;set;}=60;
+              public int V173Monitor {get;set;}=100;
+              public int V173Master {get;set;}=100;
+              public int V173Mic {get;set;}=70;
+              public int V173Aux {get;set;}=70;''')
+          rep('public bool Paused;\n    public bool Ended;', 'public bool Paused;\n    public bool Ended;\n    public bool V173Music;')
+          rep('float[] scratch = new float[8192];','''float[] scratch = new float[8192];
+              float[] v173MonitorBuffer=new float[8192];
+              public volatile float V173Monitor=1,V173Master=1,V173MicGain=.7f,V173AuxGain=.7f;
+              public volatile float V173MusicPeak,V173MonitorPeak;
+              public V173Capture V173Mic,V173Wa,V173Aux;''')
+          rep('            foreach(var t in tracks)\n            {\n                if(t.Paused || t.Ended) continue;','''            float musicPeak=0;
+                      foreach(var t in tracks)
+                      {
+                          if(t.Paused || t.Ended) continue;''')
+          rep('''                    buffer[offset+i] +=
+                                  scratch[i]*t.ActualGain;''','''                    float sample=scratch[i]*t.ActualGain;
+                              buffer[offset+i]+=sample;
+                              if(t.V173Music)musicPeak=Math.Max(musicPeak,Math.Abs(sample));''')
+          rep('''            float peak = 0;
+          
+                      for(int i=0;i<count;i++)
+                      {
+                          buffer[offset+i] =
+                              Math.Clamp(buffer[offset+i],-0.98f,0.98f);
+          
+                          peak = Math.Max(peak,
+                              Math.Abs(buffer[offset+i]));
+                      }
+          
+                      Peak = peak;
+                      MixReady?.Invoke(buffer,offset,count);
+                      return count;''','''            // PROGRAM bus is tapped before the local monitor; external sources are already audible on Windows.
+                      if(v173MonitorBuffer.Length<count)v173MonitorBuffer=new float[count];
+                      Array.Copy(buffer,offset,v173MonitorBuffer,0,count);
+                      V173MusicPeak=musicPeak;
+                      V173Wa?.Mix(buffer,offset,count,1f);
+                      V173Aux?.Mix(buffer,offset,count,V173AuxGain);
+                      V173Mic?.Mix(buffer,offset,count,V173MicGain);
+                      float peak=0,monitorPeak=0;
+                      for(int i=0;i<count;i++){
+                          buffer[offset+i]=Math.Clamp(buffer[offset+i]*V173Master,-.98f,.98f);
+                          peak=Math.Max(peak,Math.Abs(buffer[offset+i]));
+                      }
+                      Peak=peak;
+                      MixReady?.Invoke(buffer,offset,count);
+                      for(int i=0;i<count;i++){
+                          buffer[offset+i]=Math.Clamp(v173MonitorBuffer[i]*V173Monitor,-.98f,.98f);
+                          monitorPeak=Math.Max(monitorPeak,Math.Abs(buffer[offset+i]));
+                      }
+                      V173MonitorPeak=monitorPeak;
+                      return count;''')
+          rep('Text = "DICIEMBRE STUDIO PRO PC 1.7.2.2";', 'Text = "DICIEMBRE STUDIO PRO PC 1.7.3 MIXER PRO BETA";')
+          rep('        Build();\n        RefreshLists();','        Build();\n        V173Apply();\n        RefreshLists();')
+          rep('        Btn(quick,"AUDIO PRO",','        Btn(quick,"MIXER PRO",V173OpenMixer,Color.FromArgb(33,105,135),100);\n        Btn(quick,"AUDIO PRO",')
+          rep('''        sourceCombo.Items.Add(new AudioChoice
+                  {
+                      Key="internal",''','''        sourceCombo.Items.Add(new AudioChoice
+                  {
+                      Key="mixer173",Name="MIXER PRO (interno + WhatsApp)",Internal=true
+                  });
+                  sourceCombo.Items.Add(new AudioChoice
+                  {
+                      Key="internal",''')
+          rep('''                config.SourceKey=selected.Key;
+                  };''','''                config.SourceKey=selected.Key;
+                      V173SourceChanged();
+                  };''')
+          rep('''                    current.Gain=MusicGain();
+                              notice="Reproduciendo "+currentSong;''','''                    current.V173Music=true;
+                              current.Gain=MusicGain();
+                              notice="Reproduciendo "+currentSong;''')
+          rep('            next.Gain=0;','            next.V173Music=true;\n            next.Gain=0;')
+          rep('        if(duck||automaticDuck)','        if(duck||automaticDuck||v173MicOpen)')
+          rep('''        if(v152Busy||WhatsAppAudio())return false;''','''        if(v152Busy||WhatsAppAudio()||v173MicOpen)return false;''')
+          rep('||WhatsAppAudio()||v152Busy||','||WhatsAppAudio()||v173MicOpen||v152Busy||')
+          rep('        if(adRunning||paused||v152Busy||WhatsAppAudio())','        if(adRunning||paused||v152Busy||WhatsAppAudio()||v173MicOpen)')
+          rep('''        try
+                  {
+                      if(!selected.Internal)
+                      {''','''        try
+                  {
+                      if(V173Mode())V173PrepareWa();
+                      if(!selected.Internal)
+                      {''')
+          rep('''        if(string.IsNullOrWhiteSpace(id) || id==audio.Device.ID) return false;''','''        if(string.IsNullOrWhiteSpace(id))return false;
+                  if(V173Mode())return !v173MicOpen;
+                  if(id==audio.Device.ID)return false;''')
+          rep('''        if(v15PreDevices==null) return false;
+                  if(v15PreConfirmed''','''        if(v15PreDevices==null) return false;
+                  if(V173Mode()){
+                      if(v173MicOpen){MessageBox.Show(this,"Cierra el microfono antes de preescuchar por el monitor.");return false;}
+                      if(v15PreConfirmed&&v15PreDevices.SelectedItem is V15Endpoint existing&&existing.Id==audio.Device.ID)return true;
+                      V15RefreshDevices();
+                      foreach(var item in v15PreDevices.Items)if(item is V15Endpoint endpoint&&endpoint.Id==audio.Device.ID){v15PreDevices.SelectedItem=endpoint;config.V15PreDevice=endpoint.Id;v15PreConfirmed=true;if(v162PreSafe!=null)v162PreSafe.Checked=true;return true;}
+                      return false;
+                  }
+                  if(v15PreConfirmed''')
+          rep('''            v15PreOutput.Init(
+                          new SampleToWaveProvider16(v15PreReader));''','''            var tapped=new MeteringSampleProvider(v15PreReader);
+                      tapped.StreamVolume+=(_,e)=>v173PrePeak=e.MaxSampleValues.Length>0?e.MaxSampleValues.Max():0;
+                      v15PreOutput.Init(new SampleToWaveProvider16(tapped));''')
+          rep('        v15PreOutput=null;\n        v15PreReader=null;','        v173PrePeak=0;\n        v15PreOutput=null;\n        v15PreReader=null;')
+          rep('''        radio.Dispose();
+          
+                  streamDevice?.Dispose();''','''        radio.Dispose();
+                  V173Shutdown();
+                  if(v173Window!=null&&!v173Window.IsDisposed)v173Window.Close();
+          
+                  streamDevice?.Dispose();''')
+          # Check lost capture in studio tick without changing the existing radio scheduling.
+          rep('''        PollWhatsApp();''','''        PollWhatsApp();
+                  V173Check();''')
+          p.write_bytes(s.encode());p=Path('pc/DiciembreStudio.csproj');s=p.read_text(encoding='utf-8-sig');rep('<Version>1.7.2.2</Version>','<Version>1.7.3</Version>');p.write_text(s,encoding='utf-8')
+          p=Path('instalador1722.ps1');s=p.read_text(encoding='utf-8-sig');rep('"1.7.2.2"','"1.7.3"');Path('instalador173.ps1').write_text(s,encoding='utf-8')
+          
+          Path('pc/Mixer173.cs').write_bytes(zlib.decompress(base64.b64decode(
+              'eNrFW3tT28iy/z+fQlHVoaRFUWzzSC5GUAbMrmshUJiEcyuV2hqkMZ6NLGn1wPgYf/fb3TOSR7Ig+7hVJ1sL9jx6Zvr5656hyET0'
+              'YIwXWc5n/TeF9s0dXTUaLkT0R6PpLGVz+NpsFewhirNc+Fmj5zQOQ+7nIo4y92ce8VT4jRG305SzYJNm1e7esux7k+6diIJ4nrnn'
+              'cTpr9t0UUS5m3B1FOU/jZMzTR+HzatSnQRGI2L1jj7z/5k3EZjxLmM+NM+ELPrtP+TjHAdD3/r1xLp548G4Cq7Dc8FmSFynvG0ka'
+              'B4XPUyPij/AzLaLMiCMjn3Ij5VEATTnt3n2TcRbywPBDlmXGl+6HnVNJwzgwRmciS+KM3Yf8zfKNAf9wShyFC+OkmEx4ygPc43Ua'
+              'PwokeU+N/frI+zgOjVkcxbIdBsNJM9wg/paNSGUUDR95lBsz5H+NAnL3NJ4lIUcpjeMi9fkhkj2iMQsv4nOLBsFXHHKVSHECm09j'
+              '4HRUUHM2yBaRP01hL0UWLmy5zP0i51+/GZmfstyfeoM0ZQt3OEvyxSF2HVlq3GMcApWQywMFxBkeyL6kuA+Fb2R5iuIbpmmceqZZ'
+              '66umT8IYBHXN2fdaP1GFDUdIYWk88Bx+5ulimXKQRmS8LVfc2rKARW+9qAjD52fFRvl1a+ut+u7+wrLhk8hxOPGIVNQdZYqPPBgX'
+              'Pg6cwLRFbcwNz4owt/srH/lRLj9hYcb7KwP+o11rimJVEraX+VRkLn70SOJSIVA+rQpjYQc2nJP2Wru73U7H6e47OPm4e9Cz7aWc'
+              'd1akJELvFsxmnLDIPU/j2aUIQ5FxP46CzNrrdGwHFNZnaXAVyWlXoPvA77mXpwV3buCQ53he+rrqr+qygwX8mgFcCh+McxpH3BKg'
+              'mAFHI7VpkrQGUguWGj6dUGcJLqD0Bv+hHKsv+M93QYZeeXyl+sszWuFTMbsHpsnlnDV7vJe41bUdeVydH16v40hKVxPZm3k7q/7m'
+              'LtwzlrPBIxMh2vm2Z/3mcNs7WoqJ9dZ3S62zffe6yKYWdyUxBz6AdWQ3sFoaQH+/lbbsBpUe53GS8OBF8kvflWbD3eGTz8mAj91L'
+              '0FD2wI+PTZLFBNQCxJDzSASx2V9PJ4H2V61bGOcszat9gDUrjfbXg5WqAyskPRgE3jGeKw35kZ4MkgR6SD9JURIRNLUETjuMHgW4'
+              'nhkI2r0afwF5wHi3/H1SiDA47HV2dz7atLaB0h5FjywUwVXCpfpXrLFMuTgzkjg1GK3vQ/sBeMQ/CgGGZqj4Y3S7hg9GD/NBvK6p'
+              'aWW76pKlv6a7OI0/ce+a5VOInrN7AQYCPEBXy59y94Rl/EykEFPjdOGA5J54qoi7ME/fgWLN23NwjCB3keWZBUNsjQXY9SnOz+Mi'
+              'CrTjn7MwZ0aTtsEjI2SGiEBKITGkuRpuXkSTmI6tYhFpyAgaae3l54yPpzwMh0/cL3LuEUMcii2wE8nW0qEEdE4gEAXodoo8KfL2'
+              'Pqnd0vHUzw8Lu4P0oUDNuAAWuIMgsECH3Nt4TAHFsu2mYis376kTSCW3kJR9fLxmnsawT7GRcVDiIIYVAUeg7KUKtbEo8ao16p2J'
+              'NFP0GWBTXDw2bJqTO/E882Y4OPtfE9yGCi3pYsxzGVuUd+TAVqOaIiOY7gewtd86X6lo094T94Q/iIjmo6+/QMVsHO43Twa5IrIY'
+              'ogEL940nxlifkVYQINjt/M/+tz5aM8STdOF1+mgH8yloY91v4ZDIY3MmwPDduiaQKYAMOQPIBxsi/GHRSu4gu+QzMBCL6Duy8YJH'
+              'D/n0HTWB0IE5ked1bEB8gBaibY86aFfkF7zoXfSvXRxGX486pZcmag412n15gOgdfcXB1ACDpSd3T8LYB3yVLPRpckNOx5F7AV6T'
+              'j7QqjTLAUjZCRCk65bf7q4mIGATc5etibMjonzloQiN3IA7k+ALlq4EbbLf2ESq0YJ6tLYW/SsAnAqNiJ0BEyRISOJ09OgTZyM2S'
+              'dkDTvWKpAjsUIo9qjVLEP+2837VV+2nIWSo74VyqEXzAmCFUy6xSElGFyVarOrKEfYIntAhZwj6DLKddxpNJxuVHH9xn7kjo+cBE'
+              '1BKf1iqN2BQUXp1stR4EhCYpZiMe0XvfcyIOwVe2/WQRausd7GriBLoKWCvdPsQZdgm2K3PD1m/raYoJKMFyPjIAp/blIRK5x2oG'
+              '5D8UeyfQODmUO+pPtrftZcPZ5sZ3b6LvVdILvRORQwQDwAgpGbheSM26+9Xi3+33O70P+x8nPyH36uoqCaSEeI/Dg9fpbPdeoQSC'
+              '+yqFtt37afJt2wv79abtLjSmfTr8JYbfS/Zk4Ten+kYfBveZFdpO9Tm19RCyIgEnVQayqU2VmS3rCAu1HDDVsYtwTsdUpWJWA9aG'
+              'WnYR4AUXX5rKDzMXu2z5FWCtihn6Oqq7ba0yPNJ6qzerN28SiI+ChSrNlfmzymkRThuPgIBkaO838xvZxxz8NSie6PdlmaSSL6b+'
+              'a6GSQXJAahAgt8g7Ul/Ko6qvbs3b0Cxc9TIOOHqtjPJcxFcx8JtjjYIHo5zPDJEZVCA4ncaQIRj+1pbv/soXEHRniIeAhtmWsuKy'
+              'F7HPwktENSTP+iipyDjsOuXrBLWafMfuWBqVOS8pCrFpyv3vVotHebs+Tukm9e4GV9422GIviXgIkoVWEG4UA/Dmnnk5OoUkIIMs'
+              'B1jCMBFYNcmCmGpk4XsLWWjVyA4+//tFssSCOftCQVemwjV8XHZJLh2Xa3nE5a2tOTuNU17uCP2ULZvcEwhiGU8VjBsFnrdWplKZ'
+              '9cOlDAtDAz8H4AVnU+s2nRywXpeXduQ7pp34bsryDIC7kYmoBIOYQCgWGJMC0g7gSWgwgLJGbDwWPHzkBvUA1jcYlq9EnJp9fTmV'
+              'jK3dDQG92giNhau6MmEutdhQJlVhCLi3Vqm1BBhVy2RPJCDr8HDosVVT+Mrs0CSPOwfkG09DiLEWnHciHnQCEGwgt7bfw4+JfdBt'
+              'XYplcHi50gu0aIRO6gVKwv8ZQoH3AhXh6yTaCIAev0IAXdYGgQbX0Z1bKZ/U3J6qJToDKo6C5wSYYhNWjsPAKyuN6rd0tYgkLbmx'
+              'MUBdm+aAqGBCzU03HEhl48vaZpTAHPSGNXbJVKGv6UsrSbLvTZLIkDpJaFEk28igzWxSgYBQJ3LHFI3KggGKNPk8LXIIMZG14dwa'
+              'TqlusE0qMjJMWfTAA0vCcM3V1hd6jUvg5iEu0hp/2XtLB+bJM/+pisUww0bjj4IblecBA5lBlgZOBvOsB9At9CkZfZdeKDUuR/8e'
+              '3hjXN1e14oUqtHg+Rh9gw2te1d6IOy1OGomtve/GkesSkaUTzVpcvQiEBaDakpAlaRmJvVSFYk7pkkqb+hvZTTOFL0s+FfewGoZT'
+              'IiztHBjmNhHcNl3jc8awENLw08jAtV+WZ/V8TWFh4/0WR90065rS+60eBb0sajaKCWAVf/qBhrUemFAPVnHYWgmwmBWXBwMdwaI7'
+              '5NfITj1613TlS3cPbRfUnexht4ffxqj7DJy9bm7SGBsVMl3MtZowHquvvBTw4WU2yX7dEjWevX9v3PDfYdsKljrGHb//IvjcAcEF'
+              '8D8oMWyzvDEB68hjgxGnpfPFsyepeGQoalqT6H4dg2L7+QVbxEVuyV+/wqYBTP6B7AM47IATSSEh99Rv93MkfBCI/Q3ZCpOVm6CF'
+              'hxFAHWOp8oQCJZuJ/3CnwFTfQdVRXZDyXOepMeUs6eujIVYWIXfkxVPmoOuJ8nIE2TMqqcgXtVmTkD1k/a+XLM2mLBxk1udoxiJY'
+              'MrhdJFiFBgh0C0d1xrAZyLyy3Ovtd+xv9TsZ/lRCkq9nYTiaJXGaW+Z3Dloe7vTcIAxNBxhwATF7XakjNlC5lz+BBUXlyWQt8BZA'
+              'yZSHyU5vHLEkm8a5td6wU5SV4P4PVn1BBM7wifn5OOFhiE6Kaoo/3iABJSWvnd65SLP8zlK7zmCXThnkazLl+PO/udFP0Pr/tc/2'
+              'pci6fwF7Cnm5ztRuZF4QegdhGM8hmrxQxqfSKKmtLBWeCcJGLF0cwgystOB1oXYO70VV6TmdRp0Eh3syhuJ86123DLxGS8pBVfiq'
+              'eK+zaYlW6ZEu2spqXLSNq8lhcyjsdoUVwbdNlalkwBt7COKlYsBXirjcBTZ988rP0qRXsk7aEK9Oc10Z1AWDI+xm2nUn8qmQFys+'
+              'kA2onpXGcS6xaMYhw0Y2/MKyKejdoRKC3ALNOOpsbeEwKqxTi02giT56HtFSh6TUBRmiDokFy595Di6mUMQc8KKGIiLrsqv6FWkN'
+              'oQAE8/SLnwqSUBF3zjwdRkFW8hqKqSOKcoN46wLgP/uVLwh3PD8rhsHSTq0BvjjQCA0A3pAnluqYs82Bc2bbr6mffKggrwrKSwhg'
+              'lPp4shgFEgWVt9eJfiP9Vjpld5R9gmNfpXdTaB/jEwcrcS/hNLIScyvykNtYGir59onNuDv8o4D9WCZ/SkLgUwqOm8jh1TZLRRZH'
+              '7hXWpVg4eohgwCnLXqEyy3jwwOf8/hEibu9P0Wq/Gtci+saTCoj6Sy3OXa9jpQpPuKWyKX4EGCcAAau+9TWQd0TjWqAWZg0vXz1q'
+              'QOv5+W3D1eGUH8KvAv5f3zIqz8oI2cHqgSA0BluWCKYBvmqZzX8FOWNtpx0sNwExpoKvITnZ/zLifcIi/qYE1uXFWl1KNoEdnFXF'
+              'd62ZyjwQPao7a32vwMY5+T0sXy5vQSKeeTY6HQ0vT26GGlx+Z3TdD+6Occ9zZhJGoln4wfrwsePs9Tq2cykiMStmjd5Ox9n9sGc7'
+              'Jwzvh8DWvICl351ztAP6Sj9dsl6HbiCv40zQMw3cVK3FPUUVSa/Ja63661N68zrcDgmn0i5u8UGCxK3XDAL88gzE4uGPcb4IuXsu'
+              'QkCwcVjMolO8j/C6zk08lx93nWsWYHFaXvTKz9ZHCHdzcplpHGYUD+R6mtLJBhco0SpyFBIpWyzkDmHPwX0Gq8Ph9zoQ0v7CxGsO'
+              'CTwABqzK/KWJ1Yof/+7EvT27keBALuSdgy8o7+MU1RqXYIzTQcRCIRfgFfcu2D0PQc6WCdYO/fUJNEZb6CSPiIj5eTy4WaunSUWU'
+              'ZaOy+fxMRUhM5e4wdwWzUDeKJ/GTO57CXueOeValewYPtTRwXUFgs3tBKqXyRfRLpSWVF0bC6/TFoVZsd7HGjnEV1Kgvtrdt2Jxl'
+              'aQV3e2PwV/HNblbgwVVpw6r6PeaMnugr5KBnhGP2SLUx5yEFrOJ0QVCNRHTKgCVh9vdsY39tG91Vq4xL+lgtbCydhfhcS66MTxQO'
+              'b1PwCScsPVIefcbzWj9EWjgGAIH1kBD1RRtC+nOkZ9vSt3/9ZtCLR29pXn4ej04HpoMlf/iJXvwaP1zfDIfj08+nv1Df1afR7dUN'
+              'fhqMb4c35qpeJJLYjUQNqiaMbC4weHe8I7yAc6nb6XpHjZprr9aCNcMdrWXvOuVfkLvc2a1PVQXk3+qtVArWNkZRA9Cq3JejbvQh'
+              'T1rK7VnCXvqANYzOwXqXHg1RukO93YP6rjdH9A7qp9gcsXPQcio1jCIXtmL85al6o6E3ufp4WWDWaO8ebLJmcwd7Bxusqg1abZYw'
+              'q+wAX1Sgl29A1Lp175Mdb94E/w6WWGq9K42l4Ui1xlbvPXm/b7c8n0FNTv68na4DrPC83WMZVvGB4yB9uLd29p0PH5wuxOkD6N47'
+              'Jv9wkCA1Pd7VAyEkfg8iqgW/Hbs1Ju5BTNSYUPPhcApH1BLV0k6TvxZ1eh+BTX9+Xj0+/p319v7BvJbD1vhCLgy9l4Rd5K0gBLwA'
+              'jNoEjvMGoXiIPHo0F8kvlCFeigBSYYmWVjLmbqjXRKqW8sHLqxTxt3wfq33Gt4U5AOuwhHdeB9TiiT7hy9Fb4X8/T6kW6C+gxZFO'
+              'RrtFUq7TVvdHbUdZ9VVsIM5MSqbX+DVpRJQ11AMeemtu/gNOtfMe4xwGHQX04GPr/qgH9thr2SMFtvKxYBnSljobW5ki4yFRp4+t'
+              '61IPrLvTWHci3b264KHndb8hSqJ9uqRzasi2+S+TyhXKDdoYUn53VC++yZ24l3GR8c9JRUbhjAkCls3m9a1tDQDcx3kezyRMlC8x'
+              'ZIs7KPJ47MORQnnt2wYs5NAGg4m56g00YSSAdss7EeRTr7sPXE3j5CyeS9frlQMki8s+hBFwwpqr155Tu/I59RrI4WtgCe5wV/rI'
+              'n3kO2Si7FyEkKzwDlcdaQVD4OSbc1WHr0hP+5nEA5noIddWRzcHJzQjh7uka6GrX0Hbj3qF8EUnPlnXEeOR1bP1WZWOAmvujNB6Q'
+              'MNZQWQCIWGTgGxAm5wXuXL6uphsiJ+UBGHwTfzIQNT0dIZHhtRuKTGaeYxGCF0GwPZNRnq5m6Nyn8oLOq93Gv+ArSZswCZXvZMsV'
+              'XUVjwyLqT1qaw+tXn61CLKc0j5okWZtm9jp/RTNbFwTKdgMH3vAJOJYp7DSz7CWOKHMQdX0OKs4ZgEIqtwFyMTYrbqC0ti2rclZi'
+              'L9Ubq2apxx0Ftq0tUEazskZFd4AwyEG19zZqcdumYZnbOGDbtM2V9h5xBYvpG0ebO+rIpeq5T0dDcDVLub4em47GCucegfn+phY+'
+              'tRsZZAd1I4ODNy557UYtqrS3+jbVEyvFE4PZepGNuXg5/OesrV40k6ZFh+p2O41T4eXADyJh02LwyUd2H6exI03wMg5imVgfVEa4'
+              'MBIAi5lfAMDDAhgZf2SwED7h3U3qoo3S+x/Ii+MUhoRoTq5xN3iP6RacMl7wiP7KICuMDO/2mRGn4gFron1sK8nTREPWA6kWWP4B'
+              'nPEpNgq8tsQn+4+oreQcKp9jgN8FpAK+h+x/GIYiyUSmfEBbQEFuNeImJchYtpP1q5Y/wXPxT4fSJf3JHWQXGLsB+OIUF5HQ2qng'
+              'zQDoCGjN83OtNqdKB62PkajeIWMzPQky1xW4Z8PcrpU3js3BhTEY3QzNA/Pi6nRwYdpgWc/AcxzZ+jzh2Lz6FUZrD7VM+8A8r1/v'
+              'G4wKhoYFYDY2ZgU5eF0FbLMvY5Q7jDAvCWivfWlS9TY1jg6kP5yi13fr7a/jW0mlmrFpfsfm6fDmZiBN9UAz236ZxRGEaM3dFMoE'
+              'mF3b5/MzpEQd+rnT18b8CMoqYIhDacPNqQSsVvXksnxejQ9nM2+p3e4jp/G9ZPk09NjFb8fHHadihN6gXlc6G+/WtFb8uGplhYSW'
+              'rYek2yN6D4z9PxFmV+fVag9zsgdyg1oolZZAT5xsZRbrojoV4qVN/OjlUlnG0iq88hVuv1wB/1LF7s9lHQ//YLB6DbF68381o+gz'
+          )))
+          
+          Path('pc/MixerCapture.cpp').write_bytes(zlib.decompress(base64.b64decode(
+              'eNqNF/1vo0b29/wVs6lqQcRGzja3bePgE8Z4l6ttLMBOV70KjfEQ0+AZBIOz26zvb783M9hgN4niSDa87+/38sOKJCkl6M6d/vQh'
+              'GjvWNLKmw2gCD2c/pDTOqhVBt48pXbHH8nLdbwE3mxXZpjHBeXqMwNUqZXGWEspfROCYp1vMU0ZzXODNiei8YHm6yo6Bj8UJIC45'
+              'yDuFZOmyDUrZMVMSUy7lVGVK7xHFG1LmOCZoksYFK1nCb27u/HHvLM5wWSKbbfKMCDvRDcqrZZbGyK8oTzfEFgS37ZdRhu/LW/mY'
+              'xsDZN9CIbwa4JAZyLeUxsUQQXMpJkYDaRv5nTFcZKfro6UzpuTlD8PkM6Rg7aMUoMe2CgABnC/G702iVZTkvjNCfO8bIGgeOUYP0'
+              'nuL0nWA+DlFByirjphONLHesUKB1xotbV9piy4T0kUqMIvhfY5emP6WJJvTrdsZKouxUgN5OUgfhcOKEn72htneyZicrXXvBcav8'
+              'RmMvJ4UsggvEch2xLSmKFLL0JMW2LZ3TB8oeaR9V9KF3cK2poiP3xKf2muXv+58I39vgS6jWaRgNEHgpKFYrYCm9RNP1Rgp4Hsxt'
+              '23GGzlBTInW9Ft3IeBu9UGSVWkfFuaUkIFzmtI4pmM6rgqIg8n5TRLuzXe+s5KArRinlKMFppsWMlhzFa1xcoMc1KYixj8q60J+S'
+              'vADKRIOGgJga547vez76sUTdrz92f8m+/peeG4pLq2iZ3lOyQhmj9zow95Ikq8p1zav3anuuINtC+wanVBMPuLiPDWnAhXje6ipt'
+              'EAOBeWd+0GtOae/5zB2eG07kThfW2B1a/qc6BMM7zx8i6Hez5AVnVSbYt39c/bmvZ+OqC1EBse+A6G0ym1CYNtRcylOcpX8T5+uh'
+              'bWzPnbphNAEqNwRyCzKm90CJKCNIHsThWJXtTc6N9b65opLwDVsRLUrSjFAmgsUqrhuRFw3cqeV/qQmBbruskhp/cClyvelgZHRr'
+              'Kms+dD177DrTMLLs0F1YIRBEM8u3JgFSI/Jpp2jrgWkdyi/8lhPzBQnhl5kTzXzPdoIgGnvebGDZvx3JmRUshsIfM5YvcfwwU9AQ'
+              'ckB4jXNXJkT+DVwn0AkEyDxVHk28ociYPZ7Dbwg5c8KDhaHvOEoPQGYLy3etaYjEOgDvxc/llpuLMBqMvYF6X2ZseRkvA8iuWcIX'
+              'SzRlot7C5wP4HmKOzYKkYgLlkNooxiW/HXwJnYu+1tkzSeW44gzFS3OCH8htMwr7Wl2H8fL7d/h635cde1QmRHQyE0UpCkk/mbdv'
+              'GIV9GIWKC4r3FQZt4frh3BpHMvPR0Fm49j9TbURRVaUriEp72OtGRwTHiJdi9Gm6AYF6dga+0g9q/BWtngDiO5zyESsCWK0Z8ZZ/'
+              'kZhr+zgZ/+p2u/o7886CvvMG/3HsMOqeBK8UUTgJXmODkNQM1RafGqnk3GhRtDMp0aZAtpfcnbVwRp4/sULnd5RsOJQYfF8+ggMb'
+              'zEN8bwqKSJFEM3si0dReY0pJVpof1HuARX2UM1IEJDavr6+6XSVnkHIJlXjz6qMih1KMH6wMRq55rSDW9n7wjR8kXP388RpE7EtA'
+              'Wfy+30wxDTJuj6HPg8+W78h2kk9D44CAPrImo7H1qamE788hnQXMC9saj1+ksOahZ3vTheOHEAGjC38dsPrk1nilThq7W6VSXzWy'
+              'WZ4/a9RFc3LXiN6TPM/1HJLn5UnxtAK4X7P1AaPkvDbxjxla1h+fTzgHHnK4onDeaymFrgpIIc5kzXWH0Wy2iGDiBRqQnXbcq7Y0'
+              'clp2tJ3juIBGftUdQdLiPj0RxA78AnfBP/a/pBZzEv1NCvbHdffXj3/ul1HCCq3X05uD7bkJIEMNW7zbOnrm7jT86QNKCnGAm10Z'
+              'M6yOtSn5ymewPsBlUe0dRXPq2xKq5qGR97iGPazVpI05e9Mv0EqM/7qSeurmSMS9DrprW6jZ7R0xtmwaVElCCq0jpBgdCj0geA/r'
+              'vF2hr6RQSWnlYP8RmyviaCnGgKleNKpfXPeWjGWIPZi8qMgxC2jSpBGdfdsO5qOR46u2DcCGaajDmhIW608qPFK+/lRri9dwkpoS'
+              '1q9Xp0iw/u/2y43EC7+SxyLlREKNK0MyG/XV886Ur/oTWJrgrCQ9lZ2dZH6vsL3d7sgBGKFEuFbLlZG9MiTHXq6prDt2XKbEJxmB'
+              '/6vqtFA1GtjDPuIvJ/JtxXWUuFySn2Rtd9Z8N03IcujB9r9J9ZQ53lZyYuBa4O7s/9LbBj4='
+          )))
+          print("MIXER PRO 1.7.3 aplicado")
+          '@ | Set-Content patch173.py -Encoding UTF8
+          python patch173.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compilar Studio PC 1.7.3
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj -c Release -r win-x64 --self-contained true -o "$PWD/publish"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compilar capturador de audio de aplicaciones
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'No se encontro MSVC' }
+          $dev = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+          @(
+            '@echo off',
+            ('call "' + $dev + '" -arch=x64'),
+            'if errorlevel 1 exit /b 1',
+            'cl /nologo /EHsc /std:c++17 /O2 /MT /DUNICODE /D_UNICODE pc\MixerCapture.cpp /Fe:publish\MixerCapture.exe /link Mmdevapi.lib Ole32.lib Uuid.lib',
+            'exit /b %errorlevel%'
+          ) | Set-Content build-mixer.cmd -Encoding ASCII
+          cmd /c build-mixer.cmd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path publish/MixerCapture.exe)) { throw 'Capturador no generado' }
+      - name: Subir fuentes
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.7.3-FUENTES
+          path: |
+            pc/Program.cs
+            pc/Automation172.cs
+            pc/Mixer173.cs
+            pc/MixerCapture.cpp
+            pc/DiciembreStudio.csproj
+            instalador173.ps1
+          if-no-files-found: error
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.7.3
+          path: publish/
+          if-no-files-found: error
+      - name: Crear instalador PC 1.7.3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Test-Path '.github/workflows/studio-pc-11.yml')) { throw 'Falta studio-pc-11.yml; portable ya disponible.' }
+          & ./instalador173.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.7.3
+          path: installer/*.exe
+          if-no-files-found: error
 

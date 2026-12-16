@@ -8,17 +8,28 @@ permissions:
   contents: read
 jobs:
   apk:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
+      - name: Instalar herramientas Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          cmdline-tools-version: '12266719'
+          packages: 'platforms;android-34 build-tools;34.0.0'
       - name: Preparar Android SDK
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+          command -v sdkmanager
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$SDK"
+          test -f "$SDK/platforms/android-34/android.jar"
+          for tool in d8 aapt2 zipalign apksigner; do
+            test -x "$SDK/build-tools/34.0.0/$tool"
+          done
       - name: Crear fuentes Android
         shell: bash
         run: |
@@ -110,7 +121,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           BT="$SDK/build-tools/34.0.0"
           JAR="$SDK/platforms/android-34/android.jar"
           javac -encoding UTF-8 -source 8 -target 8 -classpath "$JAR" -d classes src/MainActivity.java
@@ -126,4 +137,4 @@ jobs:
           name: DiciembreMixerRemote-Android-1.0
           path: DiciembreMixerRemote.apk
           if-no-files-found: error
-
+ 

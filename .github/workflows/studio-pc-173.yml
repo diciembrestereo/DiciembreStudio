@@ -141,7 +141,7 @@ jobs:
                       if(v173MicOpen){MessageBox.Show(this,"Cierra el microfono antes de preescuchar por el monitor.");return false;}
                       if(v15PreConfirmed&&v15PreDevices.SelectedItem is V15Endpoint existing&&existing.Id==audio.Device.ID)return true;
                       V15RefreshDevices();
-                      foreach(var item in v15PreDevices.Items)if(item is V15Endpoint endpoint&&endpoint.Id==audio.Device.ID){v15PreDevices.SelectedItem=endpoint;config.V15PreDevice=endpoint.Id;v15PreConfirmed=true;if(v162PreSafe!=null)v162PreSafe.Checked=true;return true;}
+                      foreach(var item in v15PreDevices.Items)if(item is V15Endpoint monitorEndpoint&&monitorEndpoint.Id==audio.Device.ID){v15PreDevices.SelectedItem=monitorEndpoint;config.V15PreDevice=monitorEndpoint.Id;v15PreConfirmed=true;if(v162PreSafe!=null)v162PreSafe.Checked=true;return true;}
                       return false;
                   }
                   if(v15PreConfirmed''')
@@ -322,4 +322,4 @@ jobs:
           name: Diciembre-Studio-PRO-PC-1.7.3
           path: installer/*.exe
           if-no-files-found: error
-
+ 

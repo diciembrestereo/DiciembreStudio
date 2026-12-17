@@ -1,1 +1,191 @@
+name: Diciembre Studio PRO PC 1.7.4.4 AUDIO ENGINE PRO
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/studio-pc-1744.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Reconstruir fuentes de MODO CABINA 1.7.4.3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import subprocess,sys
+          p=Path('.github/workflows/studio-pc-1743.yml')
+          if not p.is_file():raise SystemExit('Falta studio-pc-1743.yml; conserva el workflow de MODO CABINA PRO.')
+          lines=p.read_text(encoding='utf-8-sig').splitlines()
+          for filename in ('recuperar173.py','patch1731.py','patch174.py','patch1741.py','patch1742.py','patch1743.py'):
+              b=next(i for i,line in enumerate(lines) if line.strip().startswith("'@ | Set-Content "+filename+" "))
+              a=max(i for i in range(b) if lines[i].strip()=="@'")
+              code='\n'.join(line[10:] for line in lines[a+1:b])+'\n'
+              Path(filename).write_text(code,encoding='utf-8')
+              subprocess.run([sys.executable,filename],check=True)
+          '@ | Set-Content recuperar1743.py -Encoding UTF8
+          python recuperar1743.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Aplicar AUDIO ENGINE PRO 1.7.4.4
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          from pathlib import Path
+          import base64,zlib,json,hashlib
+          payload=(
+              'eNq1O2tT20qyf0VQu5QUhNH7gRFbhJgcapeEAs7JVkE+jKQR6ESWvJIM+AD3t9/uGcmWZMmQ3LuuxNZjpnum393T3Nxsz4L9izy7'
+              'y8l0FBTb8rbrUEUJTC1QdBJZfqTZlkpCzfb1UCeubeq6Q3zqR5aiGJbmW77i665qu7pJaWSpCoAIApeGPtWN0HEMQjRf00KqOraq'
+              'UVeheqi5lCqRFmmO4igG8TUaBmagWpZNFZfoZFu+uTE12TTkm20BPkVJyjgQ4rQUzkmcikWZx+ndzXeB5HeFdJsCShz2vLzCTxyJ'
+              '+Hr0L5relfeep+7s4P2N8t3zbrf39sg8jLM9eBmndK+kRXm7LeW0nOep8IdqG8bVNPtBR5fzVJTGAPj7d/nGtGX4d7NEUQ1X6veG'
+              '4cqGqcCI/X1BHdkjY2QcCJQE90JIgyykuZA9poUQl4UQxQkVSBoCkIJMZwm+SwUi+CT4cZdnc3hzfn0slPc5JeGI7QyAXt9TmJAi'
+              'pIAkCQ6GaclCCLJZTAuBJDh8UaELhYuT8zEALel0luUkXwjFfZaX5I4KcSGkWSlMvp5y4EFCikK4zhHigXD2KS5mWUH8hNZ7M1XY'
+              'm1vtPsjSomQMuWKLLy5ofgU409AzDFVRPmjjJTNWY0/IjARxufC6kz4YfcMv8nhK18buN8biZtn2M/9PGpTCHSmpl9JHzrLOmCjJ'
+              'SAlCg7KDg6oH9aK+90y5JsWPkwzxl3GWXmXzPKCHfpYlR2zMguFig+AWh3yd4XeBYnOSpWWcztnj4rhYpMF9nqXZvEgWjdXhPhHU'
+              'cSk/5nFJ4Xde0FC+oynN2dzVWEQs0CySZ0iYUK5k6pSAKIWrYQ9ZAhNButj4osxms+brMJsDVwHpf+Yg9DS8ovTH6m2SpXcCcD5m'
+              'G+akX72dwVRQxCUGRkHhM+ikp0bycVDOScLulGh4ElvWBWHbnIAohzLom34+L+JgbVK12E9zTgvh+Y6WY9j+AzBaKOD6tTuDQT8h'
+              'KW7rHcMrBBfVjr2js7SkeZIFP2g4ugTGiDmNugSR9kU+T+oK52oDlc1i9KyVrpCncVGA+FXTKg5O8jzLCxnF4Jw8/b5O7woWN3vc'
+              'Ol1SUOhSlLyjltH72+32yfHJbxNU/APBEApYei7MYoAgiJfH55KM9obmDwRMBAhfHMSZoJmKMC1ub9Pb7d0utFOSlKTAwQzicy95'
+              'lvuTXoUXgRlWIcKJMHhoTpsS0gcwGspI2e8S9OBUeR1cHCMcZatjlIyjOABdztIhpE16s7UmYDVAtvbb04UpeYqnZAjKklHSPl/1'
+              'wamKixTEkBYrsoY0EWbcsxLpdntNNB6yGGw8eWIwmZxEMU1CmV0+kGROh1wbG5Elode7PAalYWLw83gPmicyoEcwUXrmcklp2oKB'
+              'to7kdPIU3JP0jq7AyWyqjFPH4FjZRA/vfCDGjzGuBZ819Ou19hsW+A1La3jNB5ILj1n+g+bMCl8zDyeiKH9i7BFnpLyXgUh5KUnP'
+              'Z8XHpUf0yhwW8YWAV7jd/gREplPAj5JZ+9fb7dfOxhmi0RUtj2Fn5ZSm5RWQn4rt2xH4Wql/Jq5D7Lwr88UzcwAjNP6jbyQumYUX'
+              'r8EwX81IOjrNsymX4ELUFUkafYYVPMI4movs5pIW8wQBv7YgB6QM7p+596XwFvx/9tgha0uKzrjGQAj3EGNY8HEeJyH3VOIxauIp'
+              'cB5lA97l7GdIqrqQCgbE45PG3diKv4WtP9DTLJ+ScnQCMpPSpIBQS6rmIn/PweldZ1ewcZq1MVQwpJ+AveVpEiOJgKBBTilzuOLt'
+              'NturMAWaghKnJIHoBkIJEOcyxiBm+z1Y+PIuQR62eBjT3Me3MLnkodrSbHU2IvM5bURVjMhHjHv4yMxAJfmVhWcKUHkmrgctlnG1'
+              'MmTDcRpqhZ85mlSmYJxr3lICitHXGU2ZanUWiJ/av1bMHl1nJUlQlvlVJcjr8yo/W0+rbtfHIbVxH0fKzg67OKwx7plSPXmeQ2Rb'
+              'IlavV404JdaBNw1Yy3J1vLYsotGTxHV8rV1+4Fz8oPWgQspWItHUs0qv+sf7uLRGvOmorva9h0QQCJKgjB/o52Xo5ynr47glR0Mo'
+              'rb17XntSQ35EVxzKf2b+Cvq4ljDkoDJmgVNKaVj085A7nuCHiEG21Pu6H/9q1VtVMLqzswpvPa+7650dEYLcl5c6MN/DSPFQk6RB'
+              '6PgBMxOXWc5sMV/ieHA8E0e2kirjGx7aopjXF5V3P0sSeq25W2v73Li+JRSp4ArWG62vkZmx2TsHLR+dQ6LMZK/KgOUWPaWd/1H7'
+              '4bz2C1FzST/J/HcrOMIe3twGxRMgNQ7jIiB5CBkzhbCLPsSQajWSa3SXdBD2mua1NeUnCMUCK5/eQRJ0BTL2iP4c/T3uGNYwnYkD'
+              'W0Q1Tb3KKbFgjnFPVmTO1WGO1THkMi6tLV1rAZOEzIDxuA6RrU/iZu88TpK4qGwfxrOS9P+s/D+hbjD0rqEyLS5IAc+oKWM30DLh'
+              'oV8EIgQUjyAVEAizZhsVy/OUYUvyvNHGgFliIeh44yhAstUIDs+KqoKAdg9VDxewimHOUgit4/ATKUkrnMmD+/ghE8ChVwnVKkXp'
+              'i2feFky2gaSgv7h3FM8ozotyZV3SlUmpahfSZsoc5zlZQJIxWyxlG+OdZeWDwZfepG56xAeugWOPOUhFTvfeA65C7YnVxW4q/b3e'
+              '1eaZyMpdL/0VNsAecPaRxypcLy8gV1IlMfniapkbMCf/XtvTftKTVIhL8RLoU1sDnjfGVGdpkFPMlNZT6PXFrYzEM2pLq0TFdae5'
+              '0ZXEw5LGQ1tYK9qgLDILWZf0QmA7PsyiqKD8MoCEsRxOoHtN2XN/4MpM18sLq1W9vPDKldSs/a7N2eIVundHaFweDpeaVUugzJ+A'
+              'fWeSIvNNSTs7WygyP2mGh3m6qt+M3zX7OOyr4VSrG2+IA4ZINqwunJADVve1N4pOVxaK1Rj5snq952ajxuuyPRtqGB5mbKoCLkph'
+              'JYFDpqffelUWazV/l1uyYRPGMXoi/91stJAIe32Gqo+l3Zwp7d8EiN/KmTHFGGARehy268OOQm6W11+X1ffK6V46AKCSuIjAyt8j'
+              'cnXicTGHCUOZRyX6HSZsMHEsG8NgW1xmaSxC+29YtJaRfnnZqtJ4uOK4IYQ5jWGTVKwXUVu/ASK1shWuWicJhr7VfJD1pWFT5GUp'
+              'YKSZfbHnKiDc3R3UhNqPM5nssTDojDZz9ufLCI1NbioatATkOEnekJF1PdogJrx4VFcLB2QDouUv9AFyoD8zjCZXZ5E5Jk04dXUi'
+              'yYJpTKF40FkfMu7/fsZEbDQgdM+VTHErMLDj7j74d320+RswEshbCAUevAp4IstMl+AvhM9x+dvcF44DfromfMooP77MZhR2lC6W'
+              'MfJDHFDcWEpLLODy9ValUn7EuTrcZe+eBw5bWIyBh78DRK1KdTk7h/EumIxnUz9OqchuMOWj0xlei5LcKFezktyEHTtf0SS6hn2O'
+              'yqdyLaKvEDySh3dAD4v6JPt2e/fzPA5HX+gj/oqY5V0xUJBVfAEsu7fbIwC6hq/MF2+YjtXJbJQTyGaro16rz+UgPlboR73khf6P'
+              'cUryxTf2QMSa5IidmlIRViNJ7/UMTOKvyV1dKwVfIHlHHM2IARevFqCW09E1fSpHkxSzpvRudHx1cnaGdPu4ANEScdqAA0Dgt9uX'
+              'Z6enSKMWZN3a5Vv/YEhjPu7b8R8THMfvomkprM1SrQFMrVEi82yS2plcPdY6j6tScxuPbRlr9edNuIx+XLhevp0QstK17awo0IsI'
+              '8nARZSQGMxwf8sHjeHcXbARC5ydbXoVKjA+5EOn/wLrowR5+d/Dxo7DeZ6/v8M8rWSyxuYGfOeEVl7v3ih3MR2o0CrmG4lrfx8NC'
+              'elwUNC9F5snR7TEnIldiC0QpIIqRnjFbWL7tPduoh45fB+tGINbiz6YDTDsxMWzUqdhh15d2/0R/KZePr2pKzRLSoYklpP9DkSH1'
+              'GJ94CQxJjpEx/FRlzPeUB5SXFw6DBThSf/C1pva80+YqoXQmmr9UXllxD6ts2bxsVnSwVJVm3OOm8aYaTj+CSpxY4HTsgwVjO1wG'
+              'T5Z0OFI0dDTwhB1ix2D68pwGXIU31ByZ9Iwr+Cme0SyRIOFvlO8YmkWIQJX5RtgRN0lWOLJBHP3rrhsu9tJ9x9HwEB3Bc/jwim0g'
+              'pD7GvXfzOGe+Zz7NZEbC1mH9IOIKEUvXeVxShdKz+lFzIRsXv1kiIQfa2WlD8zyOBLcDF6TDjNbSBuLRNfQsGzDQ27PeFgB2T/4i'
+              'YbaRu5A5EWBWetfm8vJxH7d3m9xmuJD6rGkEeY/V6DzO8kG81WFPWwUrfLvVOjZtd7XmupnsAwr25OupgBFpWsYhCauWlAZhD8Dz'
+              '7i7n/po0WutSGMVpU9D7lWldZVmAw5wVBMAYiog8VATQX/95gEuXhbBSVZnlGNUViovMytjCAtvzxqwGzAN1WOQDyj8Pd0e9S+mv'
+              'srxZEHweXDB9WoWQEDNV8NWOO2JkShbPbfevKdz1Y8MEQ/CJYiWcud4x7x155S0PbfMLUczra08ziWvL+J+fekPScIExe3EPWQLr'
+              '1yMRiCZLXyBfAdamBWEpAxAloaSApOFqkQajKh3CdgwMV+oJbBz2Vq6ynIISyIlbmUMKLu8eUo/nOmFgwcTNd+EMgs7C42WdyXRW'
+              'Lg7ZmyOQ9nooOxz6g+YFmog9ddxgy7LnsI3loXnXbW3knUI4ooIps5vf44/zYtHTRbZqH+P5x6qJjK101OosW+u2ur1NPyYZJr11'
+              'CyoKJi1mkJ3naGxoHpG/hpqmGiuTXtudUmM06gVQH1QMYvNWr1RN3GppiJY9KsQNfb91/nmdLya4FhG5Lr1VGekmQBvrtS2+jCry'
+              'b3lNZvx0QNYCyaWJmacC9I+J1aawrHdBrfX82klCU7druk6e4pLTdLzp2IHV/oYreU2J6O2Z6SHIeM0kmIolm0ptErq9pthZekJm'
+              'AI5fn8cB6zb9RtjP8fxp2dttARyr2d0NIn8BJpBU4RSIq8/E/43uQFy19i942N8ieORp2G355uyrJHuUXqVl4yOu0YJ9Wordafpp'
+              '8phXyNhYFcaqbmcsSG4lUpd0mj1QEVvsOgDK0ar9rKaypeuypRudLr68oY9ej4Yu12KYsmVYnbXggS0BN8RSMzAFLXBSPdUExKbR'
+              'mbrstRA8oeTEK4Ic/QiEZqtjCAbAVmTLVnsAYDv9si8eQ4lubzwsZy+L9rAuNq4641n7ftUzz6A7rmy5Xeg8tfK4oK2r3eQJGA8a'
+              'BV6QSaH6jWDTNL++ZLL/jfTX3R/JlpfOk2Rn55JGFAgW0Ml/5hBA1rBg4s7OIxldkscL8K5HEMRpUU1MW7Nl/P+W/Mjbb9mlXi9X'
+              'YVENYDV8NfFgPAG8guzk7ORscv7xciJcXf/+6eyrcHEJ/0/qv5YQjtnDyZfPZ18m7N3HyfUxdwgMtqqBMMC3q8g3/IEOCgHfale8'
+              'KiMS8K6TujftH/V9nTgdKCvYOkg5fBt6j7SwPL0N640qeKPZPqz767rYG7hNDXGbdg/uzlZYIlCX4jkEhIF/yXMeP9EcxID/KU/g'
+              'hJGjRJCRU1XTDSe0NcfWAluHhEt1Qz00HNVWqWnQQKMUBmum72pKFEWUKAbVAUSkmKZqEMcKTEdV7Mi0FV91Vce1aegaCtEjqipG'
+              '6NjU0SzddCxA4ViRq2mKa2iOj3/KA5eypjaVpF08vd1ucb0WhT2M5z+RkrIWvS/ZY7OS+dtvB9PpQVHwgmZPezjr6mFRck/AU01h'
+              's1aDwFP44Ok2D9K4iesblJPGoPXXFas1TZc1rWtKH1lhCftQn1FXvKamnJ/9e3LJlGFvSRyfYiYiX8V/8e5UvBBdBWydpkjyOQRW'
+              '0/m0/dbWFNnUTUnGhuqTLMlyLyT5DxmQUn7Lvkff7iEHkFkpaJnO4sJaT0YnFN3XBUGJfB0/oOmJ0zB79B57JBKdTUmBMFwuNRIo'
+              'hmOYZqQTEBNLU2lAINk3bEXRfBBQjThEcVzftCLHIqbvR4rrRJYZGSCoigYgLMVSTAemqYGhRrruEtWkpmkqhmkF4CMjTSPUBYFX'
+              'NUUlvquqru9SU1UVM/B9LeRyaclay52+jxOXk/Ov15O3mGGpwAxjiBkmMsNR/lvMMPqZsTyEuCqZQAfFLM/+xD/6s6luoXG1aRBQ'
+              '1TI1Q3VN11KIGaqGGTqBQhU9DME8OKGpBYEW2Tpwywam6JbuAAjTJGFgO2GgGpZrh8SwDBcARqptAnN1w9JtYJMLcZavB7YJsQmx'
+              'dcOnmqsaMIVxxJHrgOWwckhHFY0P9+sHqw3FKTaBQdqUo2TNChVW4WtEd+0gcu3IpVQF1AZYdVcxQ9dxQwXsFLUdhxogUobug8UL'
+              'KEFzZkbEBRvoo3QqJLBd14fXquObKljM0LEsQg2qGqFlWVQjhmbYEY2IAcZUtUKDWJauWJHlEDdgomXLGjZn/w3CknhWetUvhCqz'
+              'hAQUDJg6UkFk8JftD+xYtbHv/wvte9gI'
+          )
+          entries=json.loads(zlib.decompress(base64.b64decode(payload)))
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          results=[]
+          for f,before,after,changes in entries:
+              old=Path(f).read_bytes().decode('utf-8-sig').replace('\r\n','\n').replace('\r','\n').encode()
+              if sha(old)!=before:raise SystemExit('Base 1.7.4.3 distinta: '+f+' SHA256='+sha(old))
+              lines=old.decode().splitlines(keepends=True)
+              for i,j,replacement in reversed(changes):lines[i:j]=replacement
+              data=''.join(lines).encode()
+              if sha(data)!=after:raise SystemExit('Error de parche: '+f)
+              results.append((f,data))
+          for f,data in results:Path(f).write_bytes(data)
+          print('AUDIO ENGINE 1.7.4.4: fuentes verificadas')
+          '@ | Set-Content patch1744.py -Encoding UTF8
+          python patch1744.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compilar Studio PC 1.7.4.4
+        shell: pwsh
+        run: |
+          dotnet publish pc/DiciembreStudio.csproj -c Release -r win-x64 --self-contained true -o "$PWD/publish"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prueba automatica motor PCM (sin dispositivo)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = Join-Path ([System.IO.Path]::GetTempPath()) 'DiciembreAudioEngineSelfTest.txt'
+          Remove-Item $log -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath "$PWD/publish/DiciembreStudio.exe" -ArgumentList '--audio-engine-test' -Wait -PassThru
+          if (Test-Path $log) { Get-Content $log } else { throw 'No se genero el resultado de la prueba PCM' }
+          if ($p.ExitCode -ne 0) { throw "Prueba PCM fallo: $($p.ExitCode)" }
+      - name: Compilar capturador de audio de aplicaciones
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'No se encontro MSVC' }
+          $dev = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+          @(
+            '@echo off',
+            ('call "' + $dev + '" -arch=x64'),
+            'if errorlevel 1 exit /b 1',
+            'cl /nologo /EHsc /std:c++17 /O2 /MT /DUNICODE /D_UNICODE pc\MixerCapture.cpp /Fe:publish\MixerCapture.exe /link Mmdevapi.lib Ole32.lib Uuid.lib',
+            'exit /b %errorlevel%'
+          ) | Set-Content build-mixer.cmd -Encoding ASCII
+          cmd /c build-mixer.cmd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path publish/MixerCapture.exe)) { throw 'Capturador no generado' }
+      - name: Subir fuentes
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.7.4.4-FUENTES
+          path: |
+            pc/Program.cs
+            pc/Automation172.cs
+            pc/Mixer173.cs
+            pc/MixerRemote174.cs
+            pc/MixerCapture.cpp
+            pc/DiciembreStudio.csproj
+            instalador174.ps1
+          if-no-files-found: error
+      - name: Subir version portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PC-Portable-1.7.4.4
+          path: publish/
+          if-no-files-found: error
+      - name: Crear instalador PC 1.7.4.4
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Test-Path '.github/workflows/studio-pc-11.yml')) { throw 'Falta studio-pc-11.yml; portable ya disponible.' }
+          & ./instalador174.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Subir instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diciembre-Studio-PRO-PC-1.7.4.4
+          path: installer/*.exe
+          if-no-files-found: error
 

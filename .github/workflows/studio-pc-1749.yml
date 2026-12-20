@@ -431,7 +431,7 @@ jobs:
           $v = $env:VCPKG_INSTALLATION_ROOT
           if (!$v) { throw 'VCPKG_INSTALLATION_ROOT no disponible' }
           & "$v/vcpkg.exe" install fdk-aac:x64-windows-static --classic
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) { throw "Comando anterior fallo: $LASTEXITCODE" }
           $prefix = Join-Path $v 'installed/x64-windows-static'
           $lib = Get-ChildItem "$prefix/lib" -Filter '*fdk*aac*.lib' | Select-Object -First 1
           if (!$lib) { throw 'Biblioteca FDK no encontrada' }
@@ -445,20 +445,27 @@ jobs:
             ('cl /nologo /EHsc /O2 /MT /I"' + $prefix + '/include" pc\He1749.cpp "' + $lib.FullName + '" /Fe:publish\He1749.exe'),
             'exit /b %errorlevel%'
           ) | Set-Content build-he.cmd -Encoding ASCII
+          Write-Host "Compilando y enlazando He1749.exe"
           cmd /c build-he.cmd
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) { throw "MSVC fallo: $LASTEXITCODE" }
+          if (!(Test-Path publish/He1749.exe)) { throw "No se genero He1749.exe" }
+          Write-Host "Compilacion FDK correcta"
           New-Item -ItemType Directory -Force publish/FDK-LICENSE | Out-Null
           Copy-Item "$prefix/share/fdk-aac/copyright" publish/FDK-LICENSE/copyright.txt
           & ./publish/ffmpeg.exe -hide_banner -loglevel error -y -f lavfi -i 'sine=frequency=440:sample_rate=44100' -t 4 -ac 2 -f s16le he-test.pcm
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) { throw "Comando anterior fallo: $LASTEXITCODE" }
+          Write-Host "PCM generado: $((Get-Item he-test.pcm).Length) bytes"
           foreach ($test in @(@(5,32000,'HE-AAC'),@(5,48000,'HE-AAC'),@(5,64000,'HE-AAC'),@(29,24000,'HE-AACv2'),@(29,32000,'HE-AACv2'),@(29,48000,'HE-AACv2'))) {
             $aot=$test[0]; $rate=$test[1]; $expected=$test[2]
+            Write-Host "Probando AOT=$aot bitrate=$rate perfil=$expected"
             cmd /c "publish\He1749.exe $aot $rate < he-test.pcm > he-test.aac"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE -ne 0) { throw "He1749 fallo: codigo=$LASTEXITCODE AOT=$aot bitrate=$rate" }
+            Write-Host "AAC generado: $((Get-Item he-test.aac).Length) bytes"
             $profile = (& ./publish/ffprobe.exe -v error -select_streams a:0 -show_entries stream=profile -of 'default=nw=1:nk=1' he-test.aac | Out-String).Trim()
+            Write-Host "Perfil detectado: $profile"
             if ($profile -ne $expected) { throw "Perfil incorrecto: $profile esperado $expected ($rate)" }
             & ./publish/ffmpeg.exe -v error -xerror -i he-test.aac -f null NUL
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE -ne 0) { throw "Comando anterior fallo: $LASTEXITCODE" }
           }
       - name: Subir version portable
         uses: actions/upload-artifact@v4

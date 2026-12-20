@@ -1,4 +1,4 @@
-name: Diciembre Studio PRO PC 1.7.4.9 MULTI STREAM PRO
+name: Diciembre Studio PRO PC 1.7.4.9
 on:
   workflow_dispatch:
   push:
@@ -459,7 +459,7 @@ jobs:
           Write-Host "Compilacion FDK correcta"
           New-Item -ItemType Directory -Force publish/FDK-LICENSE | Out-Null
           Copy-Item fdk-full/NOTICE publish/FDK-LICENSE/copyright.txt
-          & ./publish/ffmpeg.exe -hide_banner -loglevel error -y -f lavfi -i 'sine=frequency=440:sample_rate=44100' -t 4 -ac 2 -f s16le he-test.pcm
+          & ./publish/ffmpeg.exe -hide_banner -loglevel error -y -f lavfi -i 'aevalsrc=0.35*sin(2*PI*440*t)+0.15*sin(2*PI*12500*t)|0.35*sin(2*PI*660*t)+0.15*sin(2*PI*14500*t):s=44100' -t 8 -ac 2 -f s16le he-test.pcm
           if ($LASTEXITCODE -ne 0) { throw "Comando anterior fallo: $LASTEXITCODE" }
           Write-Host "PCM generado: $((Get-Item he-test.pcm).Length) bytes"
           foreach ($test in @(@(5,48000,'HE-AAC'),@(5,64000,'HE-AAC'),@(29,24000,'HE-AACv2'),@(29,32000,'HE-AACv2'),@(29,48000,'HE-AACv2'))) {
@@ -468,9 +468,29 @@ jobs:
             cmd /c "publish\He1749.exe $aot $rate < he-test.pcm > he-test.aac"
             if ($LASTEXITCODE -ne 0) { throw "He1749 fallo: codigo=$LASTEXITCODE AOT=$aot bitrate=$rate" }
             Write-Host "AAC generado: $((Get-Item he-test.aac).Length) bytes"
-            $profile = (& ./publish/ffprobe.exe -v error -select_streams a:0 -show_entries stream=profile -of 'default=nw=1:nk=1' he-test.aac | Out-String).Trim()
-            Write-Host "Perfil detectado: $profile"
-            if ($profile -ne $expected) { throw "Perfil incorrecto: $profile esperado $expected ($rate)" }
+            # ADTS signals HE-AAC implicitly; its header always describes the LC core.
+            $bytes = [IO.File]::ReadAllBytes((Join-Path $PWD 'he-test.aac'))
+            if ($bytes.Length -lt 7 -or $bytes[0] -ne 255 -or ($bytes[1] -band 240) -ne 240) { throw 'ADTS invalido' }
+            $freqs = @(96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350)
+            $idx = ($bytes[2] -shr 2) -band 15
+            if ($idx -ge $freqs.Count) { throw 'Frecuencia ADTS invalida' }
+            $coreRate = $freqs[$idx]
+            $coreChannels = (($bytes[2] -band 1) -shl 2) -bor (($bytes[3] -shr 6) -band 3)
+            $coreProfile = ($bytes[2] -shr 6) + 1
+            $probe = & ./publish/ffprobe.exe -v error -analyzeduration 10000000 -probesize 5000000 -select_streams a:0 -show_entries stream=profile,sample_rate,channels -of json he-test.aac
+            if ($LASTEXITCODE -ne 0) { throw 'FFprobe fallo' }
+            $stream = ($probe | Out-String | ConvertFrom-Json).streams[0]
+            Write-Host "ADTS core: AOT=$coreProfile Hz=$coreRate canales=$coreChannels; FFprobe: $($stream.profile) Hz=$($stream.sample_rate) canales=$($stream.channels)"
+            # Verify actual decoded PCM, not just the profile label of the ADTS core.
+            & ./publish/ffmpeg.exe -v error -xerror -y -i he-test.aac -c:a pcm_s16le he-decoded.wav
+            if ($LASTEXITCODE -ne 0) { throw 'Decodificacion HE-AAC fallo' }
+            $decoded = & ./publish/ffprobe.exe -v error -select_streams a:0 -show_entries stream=sample_rate,channels -of json he-decoded.wav
+            if ($LASTEXITCODE -ne 0) { throw 'FFprobe PCM fallo' }
+            $pcm = ($decoded | Out-String | ConvertFrom-Json).streams[0]
+            Write-Host "PCM decodificado: Hz=$($pcm.sample_rate) canales=$($pcm.channels)"
+            $expectedCoreChannels = if ($aot -eq 29) { 1 } else { 2 }
+            if ($coreProfile -ne 2 -or $coreRate -ne 22050 -or $coreChannels -ne $expectedCoreChannels -or [int]$pcm.sample_rate -ne 44100 -or [int]$pcm.channels -ne 2) { throw "HE-AAC no verificado: $expected ($rate)" }
+            Write-Host "Verificado $expected mediante expansion SBR y configuracion de canales del nucleo ADTS"
             & ./publish/ffmpeg.exe -v error -xerror -i he-test.aac -f null NUL
             if ($LASTEXITCODE -ne 0) { throw "Comando anterior fallo: $LASTEXITCODE" }
           }

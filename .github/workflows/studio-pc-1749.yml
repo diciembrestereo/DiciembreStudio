@@ -429,11 +429,17 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $v = $env:VCPKG_INSTALLATION_ROOT
-          if (!$v) { throw 'VCPKG_INSTALLATION_ROOT no disponible' }
-          & "$v/vcpkg.exe" install fdk-aac:x64-windows-static --classic
-          if ($LASTEXITCODE -ne 0) { throw "Comando anterior fallo: $LASTEXITCODE" }
-          $prefix = Join-Path $v 'installed/x64-windows-static'
+          # Build the full upstream encoder, not the runner's packaged variant.
+          git clone --depth 1 --branch v2.0.3 https://github.com/mstorsjo/fdk-aac.git fdk-full
+          if ($LASTEXITCODE -ne 0) { throw 'No se pudo descargar FDK AAC upstream' }
+          $prefix = Join-Path $PWD 'fdk-install'
+          cmake -S fdk-full -B fdk-build -G 'Visual Studio 17 2022' -A x64 -DBUILD_SHARED_LIBS=OFF -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded "-DCMAKE_INSTALL_PREFIX=$prefix"
+          if ($LASTEXITCODE -ne 0) { throw 'Configuracion CMake FDK fallo' }
+          cmake --build fdk-build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'Compilacion FDK upstream fallo' }
+          cmake --install fdk-build --config Release
+          if ($LASTEXITCODE -ne 0) { throw 'Instalacion FDK upstream fallo' }
+          git -C fdk-full rev-parse HEAD
           $lib = Get-ChildItem "$prefix/lib" -Filter '*fdk*aac*.lib' | Select-Object -First 1
           if (!$lib) { throw 'Biblioteca FDK no encontrada' }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -452,7 +458,7 @@ jobs:
           if (!(Test-Path publish/He1749.exe)) { throw "No se genero He1749.exe" }
           Write-Host "Compilacion FDK correcta"
           New-Item -ItemType Directory -Force publish/FDK-LICENSE | Out-Null
-          Copy-Item "$prefix/share/fdk-aac/copyright" publish/FDK-LICENSE/copyright.txt
+          Copy-Item fdk-full/NOTICE publish/FDK-LICENSE/copyright.txt
           & ./publish/ffmpeg.exe -hide_banner -loglevel error -y -f lavfi -i 'sine=frequency=440:sample_rate=44100' -t 4 -ac 2 -f s16le he-test.pcm
           if ($LASTEXITCODE -ne 0) { throw "Comando anterior fallo: $LASTEXITCODE" }
           Write-Host "PCM generado: $((Get-Item he-test.pcm).Length) bytes"

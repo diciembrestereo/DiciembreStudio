@@ -3,7 +3,7 @@ name: Diciembre Studio PRO PC 1.7.4.11 INTERFACE PRO R2
   workflow_dispatch: null
   push:
     paths:
-    - .github/workflows/studio-pc-17411.yml
+    - .github/workflows/studio-pc-174112.yml
 permissions:
   contents: read
   actions: read

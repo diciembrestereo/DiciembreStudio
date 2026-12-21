@@ -1,1 +1,210 @@
+name: Diciembre Studio PRO PC 1.7.4.11 INTERFACE R3
+'on':
+  workflow_dispatch: {}
+  push:
+    paths:
+    - .github/workflows/studio-pc-174113.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: 8.0.x
+    - name: Localizar fuentes 1.7.4.10
+      id: previous
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: "$runs = gh api --paginate \"repos/${{ github.repository }}/actions/workflows/studio-pc-17410.yml/runs?status=success&per_page=100\" --jq '.workflow_runs[].id'\nif ($LASTEXITCODE -ne 0) { throw 'No se pudieron consultar compilaciones' }\nforeach ($id in $runs) {\n  $artifact = gh api \"repos/${{ github.repository }}/actions/runs/$id/artifacts?per_page=100\" --jq '.artifacts[] | select(.name == \"Diciembre-Studio-PRO-PC-1.7.4.10-FUENTES\" and .expired == false) | .id'\n  if ($LASTEXITCODE -ne 0) { throw 'No se pudieron consultar artefactos' }\n  if ($artifact) { \"run_id=$id\" >> $env:GITHUB_OUTPUT; return }\n}\nthrow 'No hay artefacto FUENTES 1.7.4.10 disponible'\n"
+    - uses: actions/download-artifact@v4
+      with:
+        name: Diciembre-Studio-PRO-PC-1.7.4.10-FUENTES
+        path: previous_sources
+        github-token: ${{ github.token }}
+        run-id: ${{ steps.previous.outputs.run_id }}
+    - name: Aplicar parche INTERFACE PRO verificado
+      shell: python
+      run: "import hashlib, pathlib, json, base64, zlib\nroot=pathlib.Path(\".\")\nsource=pathlib.Path(\"previous_sources\")\ndef digest(b): return hashlib.sha256(b).hexdigest()\nexpected={'instalador174.ps1': 'abb19dbc31ad3b81696e15a0ec383b2e6170e6fbd694dd3838231c6da51b37e0', 'pc/AudioReserve1747.cs': '3ff51f47de377e9e9922b6c37ecb172961a5b6b0b14226178780e0f6e9fa33c0', 'pc/MixerRemote174.cs': '7cf8e0cec0003a01be346baa8fd8bd570a1b8315ff308e1937f922ffa3ca49fe', 'pc/He1749.cpp': '5c7d6615b8e9843a2c736ed50cde3d139fa388d579239666bb3ad9d66e094089', 'pc/Playback1746.cs': 'f52e394bc5a3dea5e6009ddaad9d7f31138bf18744817cde72ec6f8e9054b252', 'pc/AudioOutput1745.cs': '7b3e2fa248960dcfd42953f6798a77f998809b8431c1b90dd60fa88d41e12fed', 'pc/Encoder1748.cs': 'a935bfe0820a3b7f569d37924c9e604c859d8afac8ba9c4ff55624fb4f60fb1e', 'pc/Automation172.cs': 'd175a269b99156a652f86586a6bc875e1f8d21df56907b497e02b8bad939f13c', 'pc/Multi1749.cs': '9756053ae679ce1f4057801e6d9244af9cee00cd63d52cce95693ce0f3d4d50d', 'pc/MixerCapture.cpp': '81ef6abbfc5ab9259ee01bb0221732036ccb6ab7a6a6abc02f2c890d33d28aa4', 'pc/Program.cs': '815aecc9df5954a0392c13abd0465d02cfbfcc0d0ef0a26238bd7c75755cbe92', 'pc/Mixer173.cs': '1767f45fba7a38ff450f785203fa922a8938692dcd50925377dcdc98e3519326', 'pc/DiciembreStudio.csproj': '4a5351b25aac84f083bc99ad62f3e33104e66c2ded6a38e33cebf25064bd2266'}\nresult={'instalador174.ps1': '8940f38585396a9b24a296ab40ecb9c6d3f19b906c33c725de40923e196b4828', 'pc/AudioReserve1747.cs': '3ff51f47de377e9e9922b6c37ecb172961a5b6b0b14226178780e0f6e9fa33c0', 'pc/MixerRemote174.cs': '7cf8e0cec0003a01be346baa8fd8bd570a1b8315ff308e1937f922ffa3ca49fe', 'pc/He1749.cpp': '5c7d6615b8e9843a2c736ed50cde3d139fa388d579239666bb3ad9d66e094089', 'pc/Playback1746.cs': 'f52e394bc5a3dea5e6009ddaad9d7f31138bf18744817cde72ec6f8e9054b252', 'pc/AudioOutput1745.cs': '7b3e2fa248960dcfd42953f6798a77f998809b8431c1b90dd60fa88d41e12fed', 'pc/Encoder1748.cs': 'a935bfe0820a3b7f569d37924c9e604c859d8afac8ba9c4ff55624fb4f60fb1e', 'pc/Automation172.cs': 'd175a269b99156a652f86586a6bc875e1f8d21df56907b497e02b8bad939f13c', 'pc/Multi1749.cs': '9756053ae679ce1f4057801e6d9244af9cee00cd63d52cce95693ce0f3d4d50d', 'pc/MixerCapture.cpp': '81ef6abbfc5ab9259ee01bb0221732036ccb6ab7a6a6abc02f2c890d33d28aa4', 'pc/Program.cs': 'e7dd1c81aea96e3515ff1cea9acd5fba47e7dbb073765786972382eacdfb91df', 'pc/Mixer173.cs': '1767f45fba7a38ff450f785203fa922a8938692dcd50925377dcdc98e3519326', 'pc/DiciembreStudio.csproj': 'b57e326d5c1249c2acd9d8180a24705e53a03c304a1d6a2066768aca2d879a16'}\npatch=json.loads(zlib.decompress(base64.b64decode(\n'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'\n'Yo06uA=='\n)))\nfor name, sha in expected.items():\n    p = source / name\n    data = p.read_bytes()\n    if digest(data) != sha: raise RuntimeError('Fuente distinta: '+name)\n    lines = data.splitlines(keepends=True)\n    for i,j,b in reversed(patch.get(name, [])):\n        lines[i:j] = base64.b64decode(b).splitlines(keepends=True)\n    data = b''.join(lines)\n    if digest(data) != result[name]: raise RuntimeError('Parche incorrecto: '+name)\n    target = root / name\n    target.parent.mkdir(parents=True, exist_ok=True)\n    target.write_bytes(data)\nprint('13 fuentes verificadas y parcheadas')\n# Revision 2: verified delta on revision 1\np=pathlib.Path(\"pc/Program.cs\")\ndata=p.read_bytes()\nassert digest(data)=='e7dd1c81aea96e3515ff1cea9acd5fba47e7dbb073765786972382eacdfb91df'\nlines=data.splitlines(keepends=True)\nfor i,j,b in reversed(json.loads(zlib.decompress(base64.b64decode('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')))):\n    lines[i:j]=base64.b64decode(b).splitlines(keepends=True)\ndata=b\"\".join(lines)\nassert digest(data)=='bf47b1d93a41ed6c5b0a89ce0e2ff2c6044aca3cac01be06ca168ee973010864'\np.write_bytes(data)\n\n# Revision 3\ndata=p.read_bytes()\nassert digest(data)=='bf47b1d93a41ed6c5b0a89ce0e2ff2c6044aca3cac01be06ca168ee973010864'\nlines=data.splitlines(keepends=True)\nfor i,j,b in reversed(json.loads(zlib.decompress(base64.b64decode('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')))):\n    lines[i:j]=base64.b64decode(b).splitlines(keepends=True)\ndata=b\"\".join(lines)\nassert digest(data)=='f3ce2e6f51f887c776a5a974caf4187db6092763337ef13e0f5b6d6dc89f21d4'\np.write_bytes(data)\n"
+    - name: Subir fuentes
+      uses: actions/upload-artifact@v4
+      with:
+        name: Diciembre-Studio-PRO-PC-1.7.4.11-FUENTES
+        path: 'pc/Encoder1748.cs
+
+          pc/Multi1749.cs
+
+          pc/He1749.cpp
+
+          pc/AudioReserve1747.cs
+
+          pc/Playback1746.cs
+
+          pc/AudioOutput1745.cs
+
+          pc/Program.cs
+
+          pc/Automation172.cs
+
+          pc/Mixer173.cs
+
+          pc/MixerRemote174.cs
+
+          pc/MixerCapture.cpp
+
+          pc/DiciembreStudio.csproj
+
+          instalador174.ps1
+
+          '
+        if-no-files-found: error
+    - name: Compilar Studio PC 1.7.4.11
+      shell: pwsh
+      run: 'dotnet publish pc/DiciembreStudio.csproj -c Release -r win-x64 --self-contained true -o "$PWD/publish"
+
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        '
+    - name: Integrar FFmpeg y FFprobe locales (Windows x64)
+      shell: pwsh
+      run: "$ErrorActionPreference = 'Stop'\n$version = '8.0.1'\n$name = \"ffmpeg-$version-essentials_build.zip\"\n$api = \"https://api.github.com/repos/GyanD/codexffmpeg/releases/tags/$version\"\n$headers = @{ 'User-Agent' = 'DiciembreStudio-CI'; 'Accept' = 'application/vnd.github+json' }\n$release = Invoke-RestMethod -Uri $api -Headers $headers\n$asset = @($release.assets | Where-Object { $_.name -eq $name })\nif ($asset.Count -ne 1) { throw \"No se encontro la distribucion exacta de FFmpeg $version\" }\n$asset = $asset[0]\n$archive = Join-Path $env:RUNNER_TEMP $name\nInvoke-WebRequest -Uri $asset.browser_download_url -OutFile $archive -MaximumRedirection 8\n$hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()\n$expected = $null\nif ($asset.digest -match '^sha256:([a-fA-F0-9]{64})$') { $expected = $Matches[1].ToLowerInvariant() }\nif (!$expected) {\n  $checksum = $release.assets | Where-Object { $_.name -eq \"$name.sha256\" } | Select-Object -First 1\n  if ($checksum) {\n    $check = (Invoke-WebRequest -Uri $checksum.browser_download_url).Content\n    if ($check -match '([a-fA-F0-9]{64})') { $expected = $Matches[1].ToLowerInvariant() }\n  }\n}\nif (!$expected -or $hash -ne $expected) { throw \"No se pudo verificar SHA256 de FFmpeg $version\" }\n$expanded = Join-Path $env:RUNNER_TEMP \"ffmpeg-$version\"\nExpand-Archive -LiteralPath $archive -DestinationPath $expanded -Force\n$exe = Get-ChildItem $expanded -Recurse -Filter ffmpeg.exe | Select-Object -First 1\n$probe = Get-ChildItem $expanded -Recurse -Filter ffprobe.exe | Select-Object -First 1\nif (!$exe -or !$probe) { throw 'Faltan binarios de FFmpeg' }\nCopy-Item $exe.FullName publish/ffmpeg.exe\nCopy-Item $probe.FullName publish/ffprobe.exe\n$notices = New-Item -ItemType Directory -Force -Path publish/FFmpeg-Licencias\n$documents = @(Get-ChildItem $expanded -Recurse -File | Where-Object { $_.Name -match '^(LICENSE|COPYING|README|NOTICE)' })\nif (!($documents | Where-Object { $_.Name -match '^(LICENSE|COPYING)' })) { throw 'Falta licencia de la distribucion FFmpeg' }\nforeach ($doc in $documents) { Copy-Item $doc.FullName $notices.FullName -Force }\n$origin = @(\n  \"FFmpeg $version Essentials build - GyanD\",\n  \"Binario original: $($asset.browser_download_url)\",\n  \"SHA256: $hash\",\n  \"Release: $($release.html_url)\",\n  \"Codigo base FFmpeg: https://ffmpeg.org/releases/ffmpeg-$version.tar.xz\",\n  \"Sitio del distribuidor: https://www.gyan.dev/ffmpeg/builds/\",\n  \"FFmpeg y FFprobe son ejecutables independientes, invocados por Diciembre Studio.\",\n  \"Conservar las licencias y avisos. Para redistribucion publica, el distribuidor debe proporcionar el codigo fuente correspondiente completo de esta compilacion, dependencias y scripts conforme a su licencia; el archivo base de FFmpeg por si solo no acredita el cumplimiento.\"\n)\n$origin | Set-Content (Join-Path $notices.FullName 'ORIGEN-Y-REDISTRIBUCION.txt') -Encoding UTF8\n& \"$PWD/publish/ffmpeg.exe\" -version | Set-Content (Join-Path $notices.FullName 'VERSION.txt') -Encoding UTF8\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n& \"$PWD/publish/ffmpeg.exe\" -L | Set-Content (Join-Path $notices.FullName 'LICENCIA-FFMPEG.txt') -Encoding UTF8\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n$encoders = (& \"$PWD/publish/ffmpeg.exe\" -hide_banner -encoders | Out-String)\nif ($LASTEXITCODE -ne 0 -or $encoders -notmatch 'libmp3lame' -or $encoders -notmatch '\\baac\\b') { throw 'AAC o MP3 no disponible' }\n& \"$PWD/publish/ffprobe.exe\" -version\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n$source = New-Item -ItemType Directory -Force -Path ffmpeg-origen\nCopy-Item \"$($notices.FullName)/*\" $source.FullName -Force\nInvoke-WebRequest -Uri \"https://ffmpeg.org/releases/ffmpeg-$version.tar.xz\" -OutFile (Join-Path $source.FullName \"ffmpeg-$version.tar.xz\")\n"
+    - name: Probar AAC y MP3 incluidos en el paquete
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $aac = Join-Path $env:RUNNER_TEMP ''diciembre-test.aac''
+
+        $mp3 = Join-Path $env:RUNNER_TEMP ''diciembre-test.mp3''
+
+        & "$PWD/publish/ffmpeg.exe" -hide_banner -loglevel error -y -f lavfi -i ''sine=frequency=440:sample_rate=44100'' -t 1 -c:a aac -b:a 64k -ar 44100 -ac 2 -f adts $aac
+
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path $aac)) { throw ''Prueba AAC fallo'' }
+
+        & "$PWD/publish/ffmpeg.exe" -hide_banner -loglevel error -y -f lavfi -i ''sine=frequency=440:sample_rate=44100'' -t 1 -c:a libmp3lame -b:a 128k -ar 44100 -ac 2 -write_xing 0 -id3v2_version 0 -f mp3 $mp3
+
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path $mp3)) { throw ''Prueba MP3 fallo'' }
+
+        & "$PWD/publish/ffprobe.exe" -v error -show_entries stream=codec_name,channels -of json $aac
+
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        & "$PWD/publish/ffprobe.exe" -v error -show_entries stream=codec_name,channels -of json $mp3
+
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        '
+    - name: Probar opciones de servidor y SOURCE simulado
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $log = Join-Path ([System.IO.Path]::GetTempPath()) ''DiciembreEncoderSelfTest.txt''
+
+        Remove-Item $log -ErrorAction SilentlyContinue
+
+        $p = Start-Process -FilePath "$PWD/publish/DiciembreStudio.exe" -ArgumentList ''--encoder-pro-test'' -Wait -PassThru
+
+        if (Test-Path $log) { Get-Content $log } else { throw ''No se genero el resultado de encoder'' }
+
+        if ($p.ExitCode -ne 0) { throw "Prueba encoder fallo: $($p.ExitCode)" }
+
+        '
+    - name: Subir licencia y origen de FFmpeg
+      uses: actions/upload-artifact@v4
+      with:
+        name: FFmpeg-origen-8.0.1
+        path: ffmpeg-origen/
+        if-no-files-found: error
+    - name: Prueba automatica motor PCM (sin dispositivo)
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $log = Join-Path ([System.IO.Path]::GetTempPath()) ''DiciembreAudioEngineSelfTest.txt''
+
+        Remove-Item $log -ErrorAction SilentlyContinue
+
+        $p = Start-Process -FilePath "$PWD/publish/DiciembreStudio.exe" -ArgumentList ''--audio-engine-test'' -Wait -PassThru
+
+        if (Test-Path $log) { Get-Content $log } else { throw ''No se genero el resultado de la prueba PCM'' }
+
+        if ($p.ExitCode -ne 0) { throw "Prueba PCM fallo: $($p.ExitCode)" }
+
+        '
+    - name: Prueba automatica de salida y retorno (sin dispositivo)
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $log = Join-Path ([System.IO.Path]::GetTempPath()) ''DiciembreAudioOutputSelfTest.txt''
+
+        Remove-Item $log -ErrorAction SilentlyContinue
+
+        $p = Start-Process -FilePath "$PWD/publish/DiciembreStudio.exe" -ArgumentList ''--audio-output-test'' -Wait -PassThru
+
+        if (Test-Path $log) { Get-Content $log } else { throw ''No se genero el resultado de la prueba de salida'' }
+
+        if ($p.ExitCode -ne 0) { throw "Prueba nueva fallo: $($p.ExitCode)" }
+
+        '
+    - name: Prueba automatica de continuidad y fondo de monitor
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $log = Join-Path ([System.IO.Path]::GetTempPath()) ''DiciembrePlaybackSelfTest.txt''
+
+        Remove-Item $log -ErrorAction SilentlyContinue
+
+        $p = Start-Process -FilePath "$PWD/publish/DiciembreStudio.exe" -ArgumentList ''--playback-pro-test'' -Wait -PassThru
+
+        if (Test-Path $log) { Get-Content $log } else { throw ''No se genero el resultado de continuidad'' }
+
+        if ($p.ExitCode -ne 0) { throw "Prueba de continuidad fallo: $($p.ExitCode)" }
+
+        '
+    - name: Prueba automatica reserva musical 30 segundos
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $log = Join-Path ([System.IO.Path]::GetTempPath()) ''DiciembreReserveSelfTest.txt''
+
+        Remove-Item $log -ErrorAction SilentlyContinue
+
+        $p = Start-Process -FilePath "$PWD/publish/DiciembreStudio.exe" -ArgumentList ''--audio-reserve-test'' -Wait -PassThru
+
+        if (Test-Path $log) { Get-Content $log } else { throw ''No se genero el resultado de reserva'' }
+
+        if ($p.ExitCode -ne 0) { throw "Prueba de reserva fallo: $($p.ExitCode)" }
+
+        '
+    - name: Compilar capturador de audio de aplicaciones
+      shell: pwsh
+      run: "$ErrorActionPreference = 'Stop'\n$vswhere = \"${env:ProgramFiles(x86)}\\Microsoft Visual Studio\\Installer\\vswhere.exe\"\n$vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath\nif (!$vs) { throw 'No se encontro MSVC' }\n$dev = Join-Path $vs 'Common7\\Tools\\VsDevCmd.bat'\n@(\n  '@echo off',\n  ('call \"' + $dev + '\" -arch=x64'),\n  'if errorlevel 1 exit /b 1',\n  'cl /nologo /EHsc /std:c++17 /O2 /MT /DUNICODE /D_UNICODE pc\\MixerCapture.cpp /Fe:publish\\MixerCapture.exe /link Mmdevapi.lib Ole32.lib Uuid.lib',\n  'exit /b %errorlevel%'\n) | Set-Content build-mixer.cmd -Encoding ASCII\ncmd /c build-mixer.cmd\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\nif (!(Test-Path publish/MixerCapture.exe)) { throw 'Capturador no generado' }\n"
+    - name: Compilar FDK AAC independiente y verificar HE-AAC
+      shell: pwsh
+      run: "$ErrorActionPreference = 'Stop'\n# Build the full upstream encoder, not the runner's packaged variant.\ngit clone --depth 1 --branch v2.0.3 https://github.com/mstorsjo/fdk-aac.git fdk-full\nif ($LASTEXITCODE -ne 0) { throw 'No se pudo descargar FDK AAC upstream' }\n$prefix = Join-Path $PWD 'fdk-install'\ncmake -S fdk-full -B fdk-build -G 'Visual Studio 17 2022' -A x64 -DBUILD_SHARED_LIBS=OFF -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded \"-DCMAKE_INSTALL_PREFIX=$prefix\"\nif ($LASTEXITCODE -ne 0) { throw 'Configuracion CMake FDK fallo' }\ncmake --build fdk-build --config Release --parallel\nif ($LASTEXITCODE -ne 0) { throw 'Compilacion FDK upstream fallo' }\ncmake --install fdk-build --config Release\nif ($LASTEXITCODE -ne 0) { throw 'Instalacion FDK upstream fallo' }\ngit -C fdk-full rev-parse HEAD\n$lib = Get-ChildItem \"$prefix/lib\" -Filter '*fdk*aac*.lib' | Select-Object -First 1\nif (!$lib) { throw 'Biblioteca FDK no encontrada' }\n$vswhere = \"${env:ProgramFiles(x86)}\\Microsoft Visual Studio\\Installer\\vswhere.exe\"\n$vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath\n$dev = Join-Path $vs 'Common7/Tools/VsDevCmd.bat'\n@(\n  '@echo off',\n  ('call \"' + $dev + '\" -arch=x64'),\n  'if errorlevel 1 exit /b 1',\n  ('cl /nologo /EHsc /O2 /MT /I\"' + $prefix + '/include\" pc\\He1749.cpp \"' + $lib.FullName + '\" /Fe:publish\\He1749.exe'),\n  'exit /b %errorlevel%'\n) | Set-Content build-he.cmd -Encoding ASCII\nWrite-Host \"Compilando y enlazando He1749.exe\"\ncmd /c build-he.cmd\nif ($LASTEXITCODE -ne 0) { throw \"MSVC fallo: $LASTEXITCODE\" }\nif (!(Test-Path publish/He1749.exe)) { throw \"No se genero He1749.exe\" }\nWrite-Host \"Compilacion FDK correcta\"\nNew-Item -ItemType Directory -Force publish/FDK-LICENSE | Out-Null\nCopy-Item fdk-full/NOTICE publish/FDK-LICENSE/copyright.txt\n& ./publish/ffmpeg.exe -hide_banner -loglevel error -y -f lavfi -i 'aevalsrc=0.35*sin(2*PI*440*t)+0.15*sin(2*PI*12500*t)|0.35*sin(2*PI*660*t)+0.15*sin(2*PI*14500*t):s=44100' -t 8 -ac 2 -f s16le he-test.pcm\nif ($LASTEXITCODE -ne 0) { throw \"Comando anterior fallo: $LASTEXITCODE\" }\nWrite-Host \"PCM generado: $((Get-Item he-test.pcm).Length) bytes\"\nforeach ($test in @(@(5,48000,'HE-AAC'),@(5,64000,'HE-AAC'),@(29,24000,'HE-AACv2'),@(29,32000,'HE-AACv2'),@(29,48000,'HE-AACv2'))) {\n  $aot=$test[0]; $rate=$test[1]; $expected=$test[2]\n  Write-Host \"Probando AOT=$aot bitrate=$rate perfil=$expected\"\n  cmd /c \"publish\\He1749.exe $aot $rate < he-test.pcm > he-test.aac\"\n  if ($LASTEXITCODE -ne 0) { throw \"He1749 fallo: codigo=$LASTEXITCODE AOT=$aot bitrate=$rate\" }\n  Write-Host \"AAC generado: $((Get-Item he-test.aac).Length) bytes\"\n  # ADTS signals HE-AAC implicitly; its header always describes the LC core.\n  $bytes = [IO.File]::ReadAllBytes((Join-Path $PWD 'he-test.aac'))\n  if ($bytes.Length -lt 7 -or $bytes[0] -ne 255 -or ($bytes[1] -band 240) -ne 240) { throw 'ADTS invalido' }\n  $freqs = @(96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350)\n  $idx = ($bytes[2] -shr 2) -band 15\n  if ($idx -ge $freqs.Count) { throw 'Frecuencia ADTS invalida' }\n  $coreRate = $freqs[$idx]\n  $coreChannels = (($bytes[2] -band 1) -shl 2) -bor (($bytes[3] -shr 6) -band 3)\n  $coreProfile = ($bytes[2] -shr 6) + 1\n  $probe = & ./publish/ffprobe.exe -v error -analyzeduration 10000000 -probesize 5000000 -select_streams a:0 -show_entries stream=profile,sample_rate,channels -of json he-test.aac\n  if ($LASTEXITCODE -ne 0) { throw 'FFprobe fallo' }\n  $stream = ($probe | Out-String | ConvertFrom-Json).streams[0]\n  Write-Host \"ADTS core: AOT=$coreProfile Hz=$coreRate canales=$coreChannels; FFprobe: $($stream.profile) Hz=$($stream.sample_rate) canales=$($stream.channels)\"\n  # Verify actual decoded PCM, not just the profile label of the ADTS core.\n  & ./publish/ffmpeg.exe -v error -xerror -y -i he-test.aac -c:a pcm_s16le he-decoded.wav\n  if ($LASTEXITCODE -ne 0) { throw 'Decodificacion HE-AAC fallo' }\n  $decoded = & ./publish/ffprobe.exe -v error -select_streams a:0 -show_entries stream=sample_rate,channels -of json he-decoded.wav\n  if ($LASTEXITCODE -ne 0) { throw 'FFprobe PCM fallo' }\n  $pcm = ($decoded | Out-String | ConvertFrom-Json).streams[0]\n  Write-Host \"PCM decodificado: Hz=$($pcm.sample_rate) canales=$($pcm.channels)\"\n  $expectedCoreChannels = if ($aot -eq 29) { 1 } else { 2 }\n  if ($coreProfile -ne 2 -or $coreRate -ne 22050 -or $coreChannels -ne $expectedCoreChannels -or [int]$pcm.sample_rate -ne 44100 -or [int]$pcm.channels -ne 2) { throw \"HE-AAC no verificado: $expected ($rate)\" }\n  Write-Host \"Verificado $expected mediante expansion SBR y configuracion de canales del nucleo ADTS\"\n  & ./publish/ffmpeg.exe -v error -xerror -i he-test.aac -f null NUL\n  if ($LASTEXITCODE -ne 0) { throw \"Comando anterior fallo: $LASTEXITCODE\" }\n}\n"
+    - name: Subir version portable
+      uses: actions/upload-artifact@v4
+      with:
+        name: Diciembre-Studio-PC-Portable-1.7.4.11
+        path: publish/
+        if-no-files-found: error
+    - name: Crear instalador PC 1.7.4.11
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        if (!(Test-Path ''.github/workflows/studio-pc-11.yml'')) { throw ''Falta studio-pc-11.yml; portable ya disponible.'' }
+
+        & ./instalador174.ps1
+
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        '
+    - name: Subir instalador
+      uses: actions/upload-artifact@v4
+      with:
+        name: Diciembre-Studio-PRO-PC-1.7.4.11
+        path: installer/*.exe
+        if-no-files-found: error
 

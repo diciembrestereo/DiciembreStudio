@@ -1,16 +1,16 @@
-name: Diciembre Studio PRO PC 1.7.4.12 ESTABILIDAD R5
+name: Diciembre Studio PRO PC 1.7.4.12 ESTABILIDAD R4
 
 'on':
-workflow_dispatch:
-push:
-paths:
-- .github/workflows/studio-pc-17412.yml
+  workflow_dispatch: {}
+  push:
+    paths:
+      - .github/workflows/studio-pc-17412.yml
 
 permissions:
-contents: read
-actions: read
+  contents: read
+  actions: read
 
-jobs:
+jobs: 
 build:
 runs-on: windows-2022
 

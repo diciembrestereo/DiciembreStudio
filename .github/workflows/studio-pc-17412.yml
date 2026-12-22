@@ -21,22 +21,32 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      - name: Recuperar fuentes 1.7.4.10
-        uses: actions/download-artifact@v4
-        with:
-          name: Diciembre-Studio-PRO-PC-1.7.4.10-FUENTES
-          path: recovered
-
-      - name: Restaurar fuentes
+            - name: Verificar fuentes del repositorio
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if (!(Test-Path 'recovered/pc/DiciembreStudio.csproj')) {
-            throw 'Falta el proyecto fuente 1.7.4.10'
+          $required = @(
+            'pc/Program.cs',
+            'pc/DiciembreStudio.csproj',
+            'pc/Encoder1748.cs',
+            'pc/AudioReserve1747.cs',
+            'pc/Playback1746.cs',
+            'pc/AudioOutput1745.cs',
+            'pc/Automation172.cs',
+            'pc/Mixer173.cs',
+            'pc/MixerRemote174.cs',
+            'pc/MixerCapture.cpp',
+            'pc/He1749.cpp',
+            'pc/Multi1749.cs',
+            'instalador174.ps1'
+          )
+          foreach ($file in $required) {
+            if (!(Test-Path $file)) {
+              throw "Falta archivo: $file"
+            }
+            Write-Host "OK: $file"
           }
-          New-Item -ItemType Directory -Force pc | Out-Null
-          Copy-Item recovered/pc/* pc/ -Recurse -Force
-          Copy-Item recovered/instalador174.ps1 ./instalador174.ps1 -Force
+          Write-Host 'Fuentes verificadas.'
 
       - name: Compilar Studio
         shell: pwsh

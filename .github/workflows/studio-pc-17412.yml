@@ -15,7 +15,22 @@ jobs:
     - uses: actions/setup-dotnet@v4
       with:
         dotnet-version: 8.0.x
-    - name: Subir fuentes
+    
+          path: |
+            pc/AudioOutput1745.cs
+            pc/AudioReserve1747.cs
+            pc/Automation172.cs
+            pc/DiciembreStudio.csproj
+            pc/Encoder1748.cs
+            pc/He1749.cpp
+            pc/Mixer173.cs
+            pc/MixerCapture.cpp
+            pc/MixerRemote174.cs
+            pc/Multi1749.cs
+            pc/Playback1746.cs
+            pc/Program.cs
+            instalador174.ps1
+ 
       uses: actions/upload-artifact@v4
       with:
         name: Diciembre-Studio-PRO-PC-1.7.4.12-FUENTES

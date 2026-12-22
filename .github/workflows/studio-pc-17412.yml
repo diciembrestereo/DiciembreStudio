@@ -10,35 +10,16 @@ permissions:
   contents: read
   actions: read
 
-jobs: 
-build:
-runs-on: windows-2022
+jobs:
+  build:
+    runs-on: windows-2022
 
-steps:
-  - name: Descargar fuentes sin archivos problematicos
-    uses: actions/checkout@v4
-    with:
-      sparse-checkout: |
-        .github/workflows/
-        pc/Program.cs
-        pc/DiciembreStudio.csproj
-        pc/Encoder1748.cs
-        pc/AudioReserve1747.cs
-        pc/Playback1746.cs
-        pc/AudioOutput1745.cs
-        pc/Automation172.cs
-        pc/Mixer173.cs
-        pc/MixerRemote174.cs
-        pc/MixerCapture.cpp
-        pc/He1749.cpp
-        pc/Multi1749.cs
-        instalador174.ps1
-      sparse-checkout-cone-mode: false
+    steps:
+      - uses: actions/checkout@v4
 
-  - name: Preparar .NET
-    uses: actions/setup-dotnet@v4
-    with:
-      dotnet-version: 8.0.x
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
 
   - name: Verificar fuentes del repositorio
     shell: pwsh

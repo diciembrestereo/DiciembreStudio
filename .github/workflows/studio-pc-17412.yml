@@ -48,7 +48,7 @@ jobs:
           }
           Write-Host 'Fuentes verificadas.'
 
-      - name: Compilar Studio
+            - name: Verificar fuentes del repositorio 
         shell: pwsh
         run: |
           dotnet publish pc/DiciembreStudio.csproj -c Release -r win-x64 --self-contained true -o "$PWD/publish"

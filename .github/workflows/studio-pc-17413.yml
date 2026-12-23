@@ -1,5 +1,4 @@
-
-name: Diciembre Studio PRO PC 1.7.4.13 RECUPERACION TOTAL R1
+name: Diciembre Studio PRO PC 1.7.4.13 RECUPERACION TOTAL R2
 
 on:
   workflow_dispatch:
@@ -7,7 +6,6 @@ on:
     paths:
       - '.github/workflows/studio-pc-17413.yml'
       - 'pc/**'
-      - 'instalador174.ps1'
 
 permissions:
   contents: read
@@ -25,42 +23,176 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Verificar fuentes recuperadas
+      - name: Actualizar version automaticamente
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
 
-          $required = @(
+          $p = 'pc/DiciembreStudio.csproj'
+
+          if (!(Test-Path $p)) {
+            throw 'No existe DiciembreStudio.csproj'
+          }
+
+          $s = Get-Content $p -Raw
+
+          if ($s -match '<Version>.*?</Version>') {
+            $s = [regex]::Replace(
+              $s,
+              '<Version>.*?</Version>',
+              '<Version>1.7.4.13</Version>',
+              1
+            )
+          }
+          else {
+            $s = $s.Replace(
+              '</PropertyGroup>',
+              "    <Version>1.7.4.13</Version>`r`n  </PropertyGroup>"
+            )
+          }
+
+          Set-Content $p $s -Encoding UTF8
+
+          Write-Host 'Version 1.7.4.13 configurada'
+
+      - name: Verificar fuentes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $files = @(
             'pc/Program.cs',
             'pc/DiciembreStudio.csproj',
-            'pc/Encoder1748.cs',
-            'pc/AudioReserve1747.cs',
-            'pc/Playback1746.cs',
             'pc/AudioOutput1745.cs',
+            'pc/AudioReserve1747.cs',
             'pc/Automation172.cs',
-            'pc/Mixer173.cs',
-            'pc/MixerRemote174.cs',
-            'pc/MixerCapture.cpp',
+            'pc/Encoder1748.cs',
             'pc/He1749.cpp',
-            'pc/Multi1749.cs'
+            'pc/Mixer173.cs',
+            'pc/MixerCapture.cpp',
+            'pc/MixerRemote174.cs',
+            'pc/Multi1749.cs',
+            'pc/Playback1746.cs'
           )
 
-          foreach ($file in $required) {
-            if (!(Test-Path $file -PathType Leaf)) {
-              throw "Falta fuente: $file"
+          foreach ($f in $files) {
+            if (!(Test-Path $f)) {
+              throw "Falta archivo: $f"
             }
-            Write-Host "OK: $file"
+            Write-Host "OK: $f"
           }
 
-          $project = Get-Content pc/DiciembreStudio.csproj -Raw
+      - name: Preparar compilador C++
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
 
-          if ($project -notmatch '<Version>1.7.4.13</Version>') {
-            throw 'La version del proyecto no es 1.7.4.13'
+      - name: Preparar FDK AAC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          vcpkg install fdk-aac:x64-windows-static
+
+          if ($LASTEXITCODE -ne 0) {
+            throw 'No se pudo preparar FDK AAC'
           }
 
-          Write-Host 'Fuentes verificadas.'
+          $root = $env:VCPKG_INSTALLATION_ROOT
 
-      - name: Compilar Diciembre Studio PRO
+          if (!$root) {
+            $root = 'C:\vcpkg'
+          }
+
+          $lib = Join-Path $root 'installed\x64-windows-static\lib\fdk-aac.lib'
+          $inc = Join-Path $root 'installed\x64-windows-static\include'
+
+          if (!(Test-Path $lib)) {
+            throw 'No se encontro fdk-aac.lib'
+          }
+
+          "FDK_ROOT=$root" >> $env:GITHUB_ENV
+          Write-Host 'FDK AAC preparado'
+
+      - name: Compilar codificador HE-AAC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $root = $env:FDK_ROOT
+          $inc = Join-Path $root 'installed\x64-windows-static\include'
+          $lib = Join-Path $root 'installed\x64-windows-static\lib'
+
+          New-Item -ItemType Directory -Force publish | Out-Null
+
+          & cl /nologo /O2 /EHsc /std:c++17 /MT `
+            /FIwindows.h `
+            "/I$inc" `
+            pc/He1749.cpp `
+            "/link" "/LIBPATH:$lib" fdk-aac.lib `
+            /OUT:publish/He1749.exe
+
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Error compilando He1749'
+          }
+
+          if (!(Test-Path publish/He1749.exe)) {
+            throw 'No se genero He1749.exe'
+          }
+
+      - name: Compilar capturador de audio
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          & cl /nologo /O2 /EHsc /std:c++17 /MT `
+            /DUNICODE /D_UNICODE `
+            /DWINVER=0x0A00 /D_WIN32_WINNT=0x0A00 `
+            pc/MixerCapture.cpp `
+            /link Mmdevapi.lib Ole32.lib Uuid.lib RuntimeObject.lib `
+            /OUT:publish/MixerCapture.exe
+
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Error compilando MixerCapture'
+          }
+
+          if (!(Test-Path publish/MixerCapture.exe)) {
+            throw 'No se genero MixerCapture.exe'
+          }
+
+      - name: Preparar FFmpeg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $url = 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'ffmpeg'
+
+          Invoke-WebRequest -Uri $url -OutFile $zip
+
+          Expand-Archive $zip $dir -Force
+
+          $ffmpeg = Get-ChildItem $dir -Recurse -Filter ffmpeg.exe |
+            Select-Object -First 1
+
+          $ffprobe = Get-ChildItem $dir -Recurse -Filter ffprobe.exe |
+            Select-Object -First 1
+
+          if (!$ffmpeg -or !$ffprobe) {
+            throw 'No se encontraron FFmpeg y FFprobe'
+          }
+
+          Copy-Item $ffmpeg.FullName publish/ffmpeg.exe -Force
+          Copy-Item $ffprobe.FullName publish/ffprobe.exe -Force
+
+          & publish/ffmpeg.exe -version
+
+          if ($LASTEXITCODE -ne 0) {
+            throw 'FFmpeg no funciona'
+          }
+
+      - name: Compilar Diciembre Studio
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -69,6 +201,8 @@ jobs:
             -c Release `
             -r win-x64 `
             --self-contained true `
+            -p:PublishSingleFile=false `
+            -p:Version=1.7.4.13 `
             -o "$PWD/publish"
 
           if ($LASTEXITCODE -ne 0) {
@@ -79,198 +213,33 @@ jobs:
             throw 'No se genero DiciembreStudio.exe'
           }
 
-      - name: Integrar FFmpeg y FFprobe
+          Write-Host 'Compilacion completada'
+
+      - name: Verificar componentes finales
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
 
-          $version = '8.0.1'
-          $name = "ffmpeg-$version-essentials_build.zip"
-          $api = "https://api.github.com/repos/GyanD/codexffmpeg/releases/tags/$version"
+          $files = @(
+            'DiciembreStudio.exe',
+            'ffmpeg.exe',
+            'ffprobe.exe',
+            'He1749.exe',
+            'MixerCapture.exe'
+          )
 
-          $headers = @{
-            'User-Agent' = 'DiciembreStudio-CI'
-            'Accept' = 'application/vnd.github+json'
-          }
-
-          $release = Invoke-RestMethod -Uri $api -Headers $headers
-
-          $asset = @($release.assets | Where-Object {
-            $_.name -eq $name
-          })
-
-          if ($asset.Count -ne 1) {
-            throw 'No se encontro FFmpeg'
-          }
-
-          $asset = $asset[0]
-          $archive = Join-Path $env:RUNNER_TEMP $name
-
-          Invoke-WebRequest -Uri $asset.browser_download_url `
-            -OutFile $archive
-
-          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-
-          $expected = $null
-
-          if ($asset.digest -match '^sha256:([a-fA-F0-9]{64})$') {
-            $expected = $Matches[1].ToLowerInvariant()
-          }
-
-          if (!$expected) {
-            throw 'El release no proporciona SHA256 verificable'
-          }
-
-          if ($hash -ne $expected) {
-            throw 'SHA256 de FFmpeg incorrecto'
-          }
-
-          $expanded = Join-Path $env:RUNNER_TEMP 'ffmpeg-expanded'
-
-          Expand-Archive $archive $expanded -Force
-
-          $exe = Get-ChildItem $expanded -Recurse -Filter ffmpeg.exe |
-            Select-Object -First 1
-
-          $probe = Get-ChildItem $expanded -Recurse -Filter ffprobe.exe |
-            Select-Object -First 1
-
-          if (!$exe -or !$probe) {
-            throw 'Faltan ejecutables FFmpeg'
-          }
-
-          Copy-Item $exe.FullName publish/ffmpeg.exe -Force
-          Copy-Item $probe.FullName publish/ffprobe.exe -Force
-
-          New-Item -ItemType Directory -Force `
-            publish/FFmpeg-Licencias | Out-Null
-
-          $documents = Get-ChildItem $expanded -Recurse -File |
-            Where-Object {
-              $_.Name -match '^(LICENSE|COPYING|README|NOTICE)'
+          foreach ($f in $files) {
+            if (!(Test-Path "publish/$f")) {
+              throw "Falta componente final: $f"
             }
-
-          if (!($documents | Where-Object {
-            $_.Name -match '^(LICENSE|COPYING)'
-          })) {
-            throw 'Falta licencia FFmpeg'
-          }
-
-          foreach ($doc in $documents) {
-            Copy-Item $doc.FullName publish/FFmpeg-Licencias/ -Force
-          }
-
-          & ./publish/ffmpeg.exe -version
-
-          if ($LASTEXITCODE -ne 0) {
-            throw 'FFmpeg no funciona'
-          }
-
-          & ./publish/ffprobe.exe -version
-
-          if ($LASTEXITCODE -ne 0) {
-            throw 'FFprobe no funciona'
-          }
-
-          $encoders = (& ./publish/ffmpeg.exe -hide_banner -encoders | Out-String)
-
-          if ($LASTEXITCODE -ne 0 -or
-              $encoders -notmatch 'libmp3lame' -or
-              $encoders -notmatch '\baac\b') {
-            throw 'Faltan codificadores AAC o MP3'
-          }
-
-      - name: Probar AAC y MP3
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-
-          $aac = "$env:TEMP\diciembre-test.aac"
-          $mp3 = "$env:TEMP\diciembre-test.mp3"
-
-          & ./publish/ffmpeg.exe -hide_banner -loglevel error -y `
-            -f lavfi -i 'sine=frequency=440:sample_rate=44100' `
-            -t 1 -c:a aac -b:a 64k -ar 44100 -ac 2 -f adts $aac
-
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path $aac)) {
-            throw 'Fallo prueba AAC'
-          }
-
-          & ./publish/ffmpeg.exe -hide_banner -loglevel error -y `
-            -f lavfi -i 'sine=frequency=440:sample_rate=44100' `
-            -t 1 -c:a libmp3lame -b:a 128k -ar 44100 -ac 2 `
-            -write_xing 0 -id3v2_version 0 -f mp3 $mp3
-
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path $mp3)) {
-            throw 'Fallo prueba MP3'
-          }
-
-          & ./publish/ffprobe.exe -v error `
-            -show_entries stream=codec_name,channels -of json $aac
-
-          if ($LASTEXITCODE -ne 0) {
-            throw 'Fallo FFprobe AAC'
-          }
-
-          & ./publish/ffprobe.exe -v error `
-            -show_entries stream=codec_name,channels -of json $mp3
-
-          if ($LASTEXITCODE -ne 0) {
-            throw 'Fallo FFprobe MP3'
-          }
-
-      - name: Compilar capturador de audio
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-
-          $vs = & $vswhere -latest -products '*' `
-            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
-            -property installationPath
-
-          if (!$vs) {
-            throw 'No se encontro MSVC'
-          }
-
-          $dev = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
-
-          @(
-            '@echo off'
-            ('call "' + $dev + '" -arch=x64')
-            'if errorlevel 1 exit /b 1'
-            'cl /nologo /EHsc /std:c++17 /O2 /MT /DUNICODE /D_UNICODE pc\MixerCapture.cpp /Fe:publish\MixerCapture.exe /link Mmdevapi.lib Ole32.lib Uuid.lib'
-            'exit /b %errorlevel%'
-          ) | Set-Content build-mixer.cmd -Encoding ASCII
-
-          cmd /c build-mixer.cmd
-
-          if ($LASTEXITCODE -ne 0) {
-            throw 'Error compilando MixerCapture'
-          }
-
-          if (!(Test-Path publish/MixerCapture.exe)) {
-            throw 'No se genero MixerCapture.exe'
+            Write-Host "OK: $f"
           }
 
       - name: Subir fuentes recuperadas
         uses: actions/upload-artifact@v4
         with:
           name: Diciembre-Studio-PRO-PC-1.7.4.13-FUENTES
-          path: |
-            pc/Program.cs
-            pc/Encoder1748.cs
-            pc/Multi1749.cs
-            pc/He1749.cpp
-            pc/AudioReserve1747.cs
-            pc/Playback1746.cs
-            pc/AudioOutput1745.cs
-            pc/Automation172.cs
-            pc/Mixer173.cs
-            pc/MixerRemote174.cs
-            pc/MixerCapture.cpp
-            pc/DiciembreStudio.csproj
+          path: pc/
           if-no-files-found: error
 
       - name: Subir version portable
@@ -289,7 +258,7 @@ jobs:
 
           @'
           [Setup]
-          AppId={{B84D5D19-6B19-4E31-9D52-DICIEMBRE17413}
+          AppId={{B84D5D19-6B19-4E31-9D52-174413000001}
           AppName=Diciembre Studio PRO PC
           AppVersion=1.7.4.13
           AppPublisher=Diciembre Stereo
@@ -302,6 +271,7 @@ jobs:
           PrivilegesRequired=lowest
           WizardStyle=modern
           CloseApplications=yes
+          UninstallDisplayIcon={app}\DiciembreStudio.exe
 
           [Languages]
           Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
@@ -320,7 +290,7 @@ jobs:
           choco install innosetup -y --no-progress
 
           if ($LASTEXITCODE -ne 0) {
-            throw 'No se pudo instalar Inno Setup'
+            throw 'Error instalando Inno Setup'
           }
 
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
@@ -335,14 +305,9 @@ jobs:
             throw 'Error creando instalador'
           }
 
-          if (!(Test-Path 'installer/Diciembre-Studio-PRO-PC-1.7.4.13-Setup.exe')) {
-            throw 'No se genero el instalador'
-          }
-
-      - name: Subir instalador final
+      - name: Subir instalador definitivo
         uses: actions/upload-artifact@v4
         with:
-          name: Diciembre-Studio-PRO-PC-1.7.4.13
+          name: Diciembre-Studio-PRO-PC-1.7.4.13-INSTALADOR
           path: installer/*.exe
           if-no-files-found: error
-

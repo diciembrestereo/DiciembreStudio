@@ -25,7 +25,7 @@ $script = (
   }
 ) -join "`n"
 
-$script=$script.Replace("1.1","1.7.4.10")
+$script=$script.Replace("1.1","1.7.4.12")
 
 & ([scriptblock]::Create($script))
 

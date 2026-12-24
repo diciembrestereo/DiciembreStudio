@@ -104,6 +104,12 @@ static class Program
         public string Name {get;set;}="Auxiliar";
         public int ColorArgb {get;set;}=0;
     }
+    public class V1750PadFolderRule
+    {
+        public string MusicFolder {get;set;} = "";
+        public string PadsFolder {get;set;} = "";
+    }
+
     public class Settings
 {
     public List<string> Music {get;set;} = new();
@@ -145,6 +151,10 @@ static class Program
     public int V142Every {get;set;}=3;
 
     public string V142Folder {get;set;}="";
+    // 1.7.5.0: carpetas musicales que usan pisadores exclusivos.
+    public List<V1750PadFolderRule> V1750PadFolderRules {get;set;}=new();
+    public int V1750PadsPerSong {get;set;}=1;
+
 
     public Dictionary<string,int> V142Marks
         {get;set;}=new();
@@ -1760,7 +1770,7 @@ partial class Studio : Form
             ?new AudioEngine(config.V1731MonitorDevice,config.V1745OutputMode,config.V1745BufferMs)
             :new AudioEngine();
 
-        Text = "DICIEMBRE STUDIO PRO PC 1.7.4.10 PANEL PRO BETA";
+        Text = "DICIEMBRE STUDIO PRO PC 1.7.4.9 MULTI STREAM PRO BETA";
         BackColor = dark;
         ForeColor = Color.White;
         Font = new Font("Segoe UI",10);
@@ -4508,56 +4518,28 @@ core.NavigationStarting+=(_,_)=>{
         Btn(p,"GUARDAR CONFIGURACION",()=>V162SaveServer(true),blue,230);
         page.Padding=new Padding(0);
         p.Padding=new Padding(8);
-        // Reuse the original controls and event handlers, only change their layout.
-        var original=p.Controls.Cast<Control>().ToArray();
-        var tabs=new TabControl{Dock=DockStyle.Fill};
-        var footer=new TableLayoutPanel{Dock=DockStyle.Bottom,Height=70,ColumnCount=3,RowCount=2,BackColor=panel};
-        for(int i=0;i<3;i++)footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/3));
-        footer.RowStyles.Add(new RowStyle(SizeType.Percent,50));footer.RowStyles.Add(new RowStyle(SizeType.Percent,50));
-        TableLayoutPanel table=null;int slot=0;
-        void Section(string name){
-            var tab=new TabPage(name){BackColor=panel,ForeColor=Color.White};tabs.TabPages.Add(tab);
-            table=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,AutoScroll=false,Padding=new Padding(4)};
-            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
-            tab.Controls.Add(table);slot=0;
-        }
-        void Cell(Control c,Label label=null,bool wide=false){
-            if(wide&&slot%2!=0)slot++;
-            int row=slot/2,col=slot%2;
-            while(table.RowStyles.Count<=row)table.RowStyles.Add(new RowStyle(SizeType.Absolute,44));
-            table.RowCount=Math.Max(table.RowCount,row+1);
-            var cell=new Panel{Dock=DockStyle.Fill,Margin=new Padding(3,1,3,1)};
-            table.Controls.Add(cell,col,row);if(wide)table.SetColumnSpan(cell,2);
-            c.Margin=new Padding(0);c.Dock=DockStyle.Fill;
-            if(c is Label l){l.AutoSize=false;l.TextAlign=ContentAlignment.MiddleLeft;}
-            if(c is Button btn){btn.Font=new Font("Segoe UI",9);btn.ForeColor=Color.White;}
-            if(c is CheckBox cb){cb.AutoSize=false;cb.ForeColor=Color.White;}
-            cell.Controls.Add(c);
-            if(label!=null){label.AutoSize=false;label.Height=17;label.Dock=DockStyle.Top;label.Font=new Font("Segoe UI",9);cell.Controls.Add(label);label.BringToFront();}
-            slot+=wide?2:1;
-        }
-        Section("Conexion");
-        Label pending=null;int foot=0;
-        foreach(var c in original){
-            string t=c.Text;
-            if(c is Button && (t=="CONECTAR"||t=="DESCONECTAR"||t=="GUARDAR CONFIGURACION"||t=="MULTI STREAM PRO")){
-                int index=t=="CONECTAR"?0:t=="DESCONECTAR"?1:t=="GUARDAR CONFIGURACION"?2:3;
-                c.Dock=DockStyle.Fill;c.Margin=new Padding(2);footer.Controls.Add(c,index%3,index/3);continue;
+        bool fitting=false;
+        void FitServer()
+        {
+            if(fitting||p.IsDisposed)return;
+            fitting=true;
+            p.SuspendLayout();
+            try
+            {
+                int available=Math.Max(80,p.ClientSize.Width-p.Padding.Horizontal-SystemInformation.VerticalScrollBarWidth-12);
+                foreach(Control c in p.Controls)
+                {
+                    if(c is TextBox||c is ComboBox||c is ProgressBar)c.Width=available;
+                    else if(c is NumericUpDown)c.Width=Math.Min(120,available);
+                    else if(c is CheckBox){c.AutoSize=false;c.Width=available;}
+                    else if(c is Button)c.Width=Math.Min(260,available);
+                    else if(c is Label)c.MaximumSize=new Size(available,0);
+                }
             }
-            if(c==sourceCombo){Section("Fuente");Cell(c,pending,true);pending=null;continue;}
-            if(c is Label && t=="Servidor / IP"){Section("Conexion");pending=(Label)c;continue;}
-            if(c is Label && t=="ENCODER PRO"){Section("Encoder");pending=null;continue;}
-            if(c is Label && t=="CUENTAS GUARDADAS"){Section("Cuentas");pending=null;continue;}
-            if(c is Label && t.StartsWith("Audio general")){Section("Opciones");Cell(c,null,true);pending=null;continue;}
-            if(c==v1748Hint){Cell(c,null,true);table.RowStyles[table.RowStyles.Count-1].Height=62;continue;}
-            if(c is Label lab){if(t.StartsWith("Codificador local")){Cell(c,null,true);continue;}pending=lab;continue;}
-            Cell(c,pending,c is CheckBox || c is ProgressBar || c==host || c==password || c==v1748Accounts);pending=null;
+            finally {p.ResumeLayout(true);fitting=false;}
         }
-        tabs.TabPages.RemoveAt(0);
-        var update=Btn(footer,"ACTUALIZACIONES",()=>System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/diciembrestereo/DiciembreStudio-Updates/releases"){UseShellExecute=true}),blue,120);
-        footer.SetCellPosition(update,new TableLayoutPanelCellPosition(1,1));footer.SetColumnSpan(update,2);update.Dock=DockStyle.Fill;
-        page.Controls.Remove(p);p.Dispose();page.Controls.Add(tabs);page.Controls.Add(footer);footer.BringToFront();
-
+        p.SizeChanged+=(_,_)=>FitServer();
+        FitServer();
     }
 
     string[] Pick(bool multiple)
@@ -6776,6 +6758,83 @@ float MusicGainOriginal142()
 
         p.Controls.Add(every);
 
+        p.Controls.Add(LabelFor(
+            "PISADORES EXCLUSIVOS POR CARPETA MUSICAL",13));
+
+        var padRulesList=new ListBox
+        {
+            Width=330,
+            Height=92,
+            BackColor=Color.FromArgb(35,35,35),
+            ForeColor=Color.White
+        };
+        config.V1750PadFolderRules??=new();
+        void RefreshPadRules()
+        {
+            padRulesList.Items.Clear();
+            foreach(var rule in config.V1750PadFolderRules)
+                padRulesList.Items.Add(
+                    Path.GetFileName(
+                        Path.TrimEndingDirectorySeparator(rule.MusicFolder))+
+                    "  →  "+
+                    Path.GetFileName(
+                        Path.TrimEndingDirectorySeparator(rule.PadsFolder)));
+        }
+        RefreshPadRules();
+        p.Controls.Add(padRulesList);
+
+        Btn(p,"ASIGNAR PISADORES A CARPETA",()=>{
+            using var musicDlg=new FolderBrowserDialog
+            {
+                Description="Selecciona la carpeta musical que tendrá pisadores propios"
+            };
+            if(musicDlg.ShowDialog()!=DialogResult.OK)return;
+
+            using var padsDlg=new FolderBrowserDialog
+            {
+                Description="Selecciona la carpeta de pisadores exclusivos"
+            };
+            if(padsDlg.ShowDialog()!=DialogResult.OK)return;
+
+            string musicPath=Path.GetFullPath(musicDlg.SelectedPath);
+            string padsPath=Path.GetFullPath(padsDlg.SelectedPath);
+            config.V1750PadFolderRules??=new();
+            config.V1750PadFolderRules.RemoveAll(x=>
+                string.Equals(
+                    Path.TrimEndingDirectorySeparator(x.MusicFolder),
+                    Path.TrimEndingDirectorySeparator(musicPath),
+                    StringComparison.OrdinalIgnoreCase));
+            config.V1750PadFolderRules.Add(new V1750PadFolderRule
+            {
+                MusicFolder=musicPath,
+                PadsFolder=padsPath
+            });
+            RefreshPadRules();
+            Save();
+            v142AutoStatus.Text="Carpeta musical vinculada a sus pisadores exclusivos";
+        },green,330);
+
+        Btn(p,"QUITAR ASIGNACION SELECCIONADA",()=>{
+            int selected=padRulesList.SelectedIndex;
+            if(selected<0||selected>=config.V1750PadFolderRules.Count)return;
+            config.V1750PadFolderRules.RemoveAt(selected);
+            RefreshPadRules();
+            Save();
+            v142AutoStatus.Text="Asignacion eliminada; se usaran pisadores generales";
+        },blue,330);
+
+        p.Controls.Add(LabelFor(
+            "CANTIDAD OBJETIVO DE PISADORES POR CANCION"));
+
+        var padsPerSong=new NumericUpDown
+        {
+            Minimum=1,
+            Maximum=3,
+            Value=Math.Clamp(config.V1750PadsPerSong,1,3),
+            Width=110
+        };
+        p.Controls.Add(padsPerSong);
+
         var shuffle=new CheckBox
         {
             Text="Seleccion aleatoria",
@@ -6891,6 +6950,7 @@ float MusicGainOriginal142()
                 enabled.Checked;
 
             config.V142Every=(int)every.Value;
+            config.V1750PadsPerSong=(int)padsPerSong.Value;
 
             config.V142Shuffle=shuffle.Checked;
 
@@ -7144,7 +7204,7 @@ float MusicGainOriginal142()
         if(v142Files.Count==0)
         {
             v142AutoStatus.Text=
-                "No hay separadores disponibles";
+                "No hay pisadores generales disponibles";
 
             return false;
         }
@@ -7176,7 +7236,53 @@ float MusicGainOriginal142()
             available=mark-position-0.5;
         }
 
-        var candidates=v142Files
+        // 1.7.5.0 Fase 1: una carpeta musical asignada usa
+        // exclusivamente su carpeta de pisadores; si no hay regla,
+        // se conserva la carpeta general V142Folder.
+        List<(string Path,double Seconds)> sourceFiles=v142Files;
+        if(currentSong!=null)
+        {
+            string songPath="";
+            try{songPath=Path.GetFullPath(currentSong.Path);}catch{}
+            var matchingRule=(config.V1750PadFolderRules??new())
+                .Where(rule=>
+                !string.IsNullOrWhiteSpace(rule.MusicFolder)&&
+                !string.IsNullOrWhiteSpace(rule.PadsFolder)&&
+                Directory.Exists(rule.MusicFolder)&&
+                Directory.Exists(rule.PadsFolder))
+                .Select(rule=>new
+                {
+                    Rule=rule,
+                    Root=Path.TrimEndingDirectorySeparator(
+                        Path.GetFullPath(rule.MusicFolder))
+                })
+                .Where(x=>
+                    songPath.Equals(x.Root,StringComparison.OrdinalIgnoreCase)||
+                    songPath.StartsWith(
+                        x.Root+Path.DirectorySeparatorChar,
+                        StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(x=>x.Root.Length)
+                .FirstOrDefault();
+
+            if(matchingRule!=null)
+            {
+                try
+                {
+                    sourceFiles=Directory.EnumerateFiles(
+                        matchingRule.Rule.PadsFolder)
+                        .Where(V142AudioFile)
+                        .Take(250)
+                        .Select(path=>(Path:path,Seconds:ReadPlaylistDuration(path)))
+                        .ToList();
+                }
+                catch
+                {
+                    sourceFiles=new();
+                }
+            }
+        }
+
+        var candidates=sourceFiles
             .Where(f=>
                 !useIntro||
                 (f.Seconds>0&&
